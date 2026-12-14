@@ -5,6 +5,7 @@
 - tools.py   : service 함수를 Agent Tool로 노출 (TOOLS)
 - router.py  : Agent 없이 단독 실행·테스트하기 위한 API
 - client.py  : (필요 시) 도메인 전용 외부 API Client
+- models.py  : (필요 시) DB 모델 (jipge_ai 스키마, Alembic 마이그레이션)
 - config.py  : (필요 시) 도메인 전용 환경 변수 (env_prefix="HOUSING_")
 - prompts.py : (필요 시) 도메인 전용 프롬프트
 

@@ -36,7 +36,7 @@
 | 정책 | `app/domains/policy/`, `tests/domains/policy/`, `evals/policy/` | `policy` | 용현 |
 | 계약 | `app/domains/contract/`, `tests/domains/contract/`, `evals/contract/` | `contract` | 화영 |
 | 에이전트 | `app/agent/`, `app/tools/`, `app/api/agent.py`, `app/clients/`, `evals/agent/` | `agent`, `tools` | 소민 |
-| 공통 | `app/core/`, `app/schemas/`, `app/main.py`, `app/api/router.py`, 설정 파일 | `core`, `api`, `eval` | 공통 (변경 시 소민 리뷰) |
+| 공통 | `app/core/`, `app/schemas/`, `app/db/`, `migrations/env.py`, `app/main.py`, `app/api/router.py`, 설정 파일 | `core`, `api`, `db`, `eval` | 공통 (변경 시 소민 리뷰) |
 | 플랫폼 | 별도 Repository `jipge-backend` | — | 현식 |
 
 ## 3. 작업 흐름
@@ -178,6 +178,8 @@ feat(api)!: 카드 응답 스키마 변경
 - **도메인 간 import를 금지합니다.** `app/domains/<A>`는 `app/domains/<B>`와 `app/agent`를 import하지 않습니다. 도메인 간 연계는 Agent가 담당합니다.
 - **의존성 추가는 작은 PR로 분리**하고(`build(<scope>): ...`) PR 본문에 추가 이유를 적습니다.
   - `uv.lock` 충돌은 손으로 고치지 않습니다. `dev`를 반영한 뒤 `uv lock`으로 다시 생성합니다.
+- **DB 마이그레이션**은 PR당 도메인별로 작게 만들고, `dev`에 Merge된 마이그레이션 파일은 수정하지 않습니다.
+  head가 2개로 갈라지면(`test_migrations_have_single_head` 실패) `dev`를 반영한 뒤 자신의 `down_revision`을 최신 head로 고칩니다. (README "DB 마이그레이션" 참고)
 - **환경 변수**는 도메인별 접두사(`HOUSING_`, `POLICY_`, `CONTRACT_`)를 사용하고 `.env.example`의 자기 섹션에만 추가합니다.
 - 작업이 길어지면 `dev`를 자주 반영합니다. (`git fetch origin && git merge origin/dev`)
 

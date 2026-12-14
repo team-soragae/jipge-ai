@@ -10,7 +10,9 @@
 from functools import lru_cache
 from typing import Literal
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from sqlalchemy import URL
 
 
 class Settings(BaseSettings):
@@ -24,6 +26,26 @@ class Settings(BaseSettings):
     app_env: Literal["local", "dev", "prod"] = "local"
     debug: bool = False
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    # PostgreSQL (jipge-infra Docker 기준, AI 전용 계정·스키마 jipge_ai)
+    db_host: str = "localhost"
+    db_port: int = 5432
+    db_name: str = "jipge"
+    db_user: str = "jipge_ai"
+    db_password: SecretStr | None = None
+    db_echo: bool = False  # True면 실행되는 SQL을 로그로 출력 (로컬 디버깅용)
+
+    @property
+    def database_url(self) -> URL:
+        """SQLAlchemy async 접속 URL. 비밀번호는 문자열로 노출되지 않도록 URL 객체로 다룹니다."""
+        return URL.create(
+            drivername="postgresql+asyncpg",
+            username=self.db_user,
+            password=self.db_password.get_secret_value() if self.db_password else None,
+            host=self.db_host,
+            port=self.db_port,
+            database=self.db_name,
+        )
 
 
 @lru_cache

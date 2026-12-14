@@ -18,3 +18,8 @@ class HealthResponse(BaseModel):
     status: str = "ok"
     app: str
     env: str
+
+
+class ReadinessResponse(BaseModel):
+    status: str = Field(description="ok | unavailable")
+    checks: dict[str, str] = Field(description="의존성별 상태 (예: {'db': 'ok'})")

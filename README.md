@@ -23,6 +23,7 @@ FastAPI, LangChain, LangGraph를 사용해 AI 추론, Agent 실행, 도메인 �
 | 웹 프레임워크 | FastAPI 0.165.x, Uvicorn | async 기반 API와 SSE 스트리밍, Pydantic 통합 |
 | Agent | LangGraph, LangChain Core | StateGraph 기반 Agent와 Tool 인터페이스 (LLM 제공사 비종속) |
 | 설정 | pydantic-settings | 환경 변수 타입 검증, `.env` 지원 |
+| DB | PostgreSQL 17 (jipge-infra), SQLAlchemy 2 (async) + asyncpg, Alembic | `jipge_ai` 스키마의 AI 참조 데이터 관리, 마이그레이션 이력 관리 |
 | Lint / Format | Ruff | Linter와 Formatter를 한 도구로 통일, 빠른 속도 |
 | 테스트 | pytest, httpx(TestClient) | 표준적인 Python 테스트 도구, async 테스트는 anyio 플러그인 사용 |
 
@@ -47,20 +48,35 @@ uv sync                  # Python 3.12 설치 + .venv 생성 + 의존성 설치 
 cp .env.example .env     # 로컬 환경 변수 (필요한 값만 수정)
 ```
 
-### 3. 서버 실행
+### 3. DB 준비 (DB를 사용하는 작업만)
+
+DB는 [jipge-infra](https://github.com/team-soragae/jipge-infra)의 Docker로 실행합니다. DB를 쓰지 않는 기능은 이 단계 없이도 실행·테스트할 수 있습니다.
+
+```bash
+# jipge-infra 폴더에서
+docker compose up -d
+
+# jipge-ai 폴더에서
+# .env의 DB_PASSWORD에 jipge-infra/.env의 JIPGE_AI_DB_PASSWORD 값을 적은 뒤
+uv run alembic upgrade head   # jipge_ai 스키마에 마이그레이션 적용
+```
+
+### 4. 서버 실행
 
 ```bash
 uv run uvicorn app.main:app --reload
 ```
 
-- Health Check: http://localhost:8000/health
+- Health Check: http://localhost:8000/health (프로세스 상태)
+- Readiness: http://localhost:8000/health/ready (DB 연결까지 확인, 실패 시 503)
 - API 문서(Swagger): http://localhost:8000/docs (`APP_ENV=prod`에서는 비활성화)
 
-### 4. 테스트 · 린트
+### 5. 테스트 · 린트
 
 ```bash
 uv run pytest                      # 기능 테스트 (실제 LLM·외부 API 호출 테스트 제외)
 uv run pytest -m llm               # 실제 LLM·외부 API 호출 테스트만 실행
+uv run pytest -m db                # DB가 필요한 테스트만 실행 (DB 준비 후)
 uv run pytest tests/domains/housing  # 특정 영역만 실행
 
 uv run ruff check .                # 린트
@@ -68,7 +84,7 @@ uv run ruff check . --fix          # 자동 수정 가능한 항목 수정
 uv run ruff format .               # 포맷
 ```
 
-### 5. AI 성능 평가
+### 6. AI 성능 평가
 
 ```bash
 uv run python -m evals.<영역>.run --dataset evals/<영역>/datasets/<파일>.jsonl
@@ -88,6 +104,7 @@ jipge-ai/
 │   │   └── agent.py          # Agent 대화 API (SSE 예정)          [에이전트]
 │   ├── core/                 # 설정, 로깅, 공통 예외, Request ID 미들웨어 [공통]
 │   ├── schemas/              # 여러 모듈이 공유하는 API 스키마      [공통]
+│   ├── db/                   # ORM Base, 엔진·세션, 모델 모음       [공통]
 │   ├── clients/              # 공용 외부 API Client (Backend 등)    [에이전트]
 │   ├── agent/                # LangGraph Agent (state, schemas, graph) [에이전트]
 │   ├── tools/                # 공통 Tool 규약(base) + Tool Registry [에이전트]
@@ -95,11 +112,12 @@ jipge-ai/
 │       ├── housing/          # 주거 유형 비교·지역 추천·주거비 계산  [추천]
 │       ├── policy/           # 주거지원 정책 검색·자격 판정        [정책]
 │       └── contract/         # 계약 서류 OCR·위험 분석             [계약]
+├── migrations/               # Alembic 마이그레이션 (jipge_ai 스키마)
 ├── tests/                    # 기능 테스트 (app 구조를 따름)
 ├── evals/                    # AI 성능 평가 (영역별 datasets / run.py / results)
 ├── .github/                  # Issue·PR 템플릿
 ├── CONTRIBUTING.md           # 협업 가이드 (Projects, 브랜치, PR, 리뷰, Merge)
-├── pyproject.toml / uv.lock / .python-version
+├── pyproject.toml / uv.lock / .python-version / alembic.ini
 └── .env.example
 ```
 
@@ -134,6 +152,7 @@ api ──▶ agent ──▶ tools(registry) ──▶ domains/* ──▶ core
 | `service.py` | `async def 함수(req: 입력모델) -> 출력모델` 비즈니스 로직 |
 | `router.py` | 단독 실행 API (`/api/v1/housing/...`) |
 | `tools.py` | `make_tool()`로 service 함수를 감싸 `TOOLS`에 추가 → Agent가 사용 |
+| `models.py` (선택) | DB 모델 (`jipge_ai` 스키마, 테이블 이름은 `<도메인>_` 접두사) |
 | `client.py` (선택) | 도메인 전용 외부 API Client |
 | `config.py` (선택) | 도메인 전용 환경 변수 |
 | `tests/domains/housing/` | 기능 테스트 |
@@ -185,11 +204,56 @@ def get_housing_settings() -> HousingSettings:
 
 `.env.example`의 해당 도메인 섹션에 변수 이름만 추가합니다. (값은 비워둡니다)
 
+## DB 마이그레이션
+
+AI 서버는 PostgreSQL의 **`jipge_ai` 스키마만** 사용합니다. `jipge_back`(Spring Boot)에는 접근하지 않습니다.
+
+- 저장 대상은 AI가 소유한 참조 데이터입니다. (예: 정책 문서 임베딩, 지역·시세 공공데이터, 계약 위험 기준 데이터)
+- 사용자 프로필, 대화 기록, 분석 결과 등 **사용자 데이터는 jipge-backend가 저장**하므로 여기에 두지 않습니다.
+- 확장(`postgis`, `vector`)은 jipge-infra가 설치합니다. 마이그레이션에서 만들지 않습니다.
+
+### 모델 정의
+
+```python
+# app/domains/policy/models.py
+from sqlalchemy import String
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.db.base import Base
+
+
+class PolicyDocument(Base):
+    __tablename__ = "policy_documents"  # <도메인>_ 접두사
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+```
+
+pgvector·PostGIS 컬럼이 필요하면 해당 도메인 PR에서 `pgvector`, `geoalchemy2` 패키지를 추가합니다.
+
+### 마이그레이션 명령
+
+```bash
+uv run alembic revision --autogenerate -m "add policy documents"   # 모델 변경 → 마이그레이션 생성
+uv run alembic upgrade head        # 최신으로 적용
+uv run alembic downgrade -1        # 한 단계 되돌리기
+uv run alembic current             # 현재 적용된 리비전
+uv run alembic check               # 모델과 DB 사이에 반영 안 된 변경이 있는지 확인
+uv run alembic upgrade head --sql  # DB 연결 없이 실행될 SQL만 출력
+```
+
+### 규칙
+
+- 자동 생성된 마이그레이션은 **반드시 직접 검토**합니다. 특히 vector·geometry 타입, 인덱스, 컬럼 이름 변경(삭제 후 생성으로 잡힘)을 확인합니다.
+- `upgrade()`와 `downgrade()`를 모두 작성하고, 로컬에서 `upgrade head → downgrade -1 → upgrade head` 왕복을 확인합니다.
+- 이미 `dev`에 Merge된 마이그레이션 파일은 수정하지 않고, 새 마이그레이션을 추가합니다.
+- 다른 사람과 동시에 마이그레이션을 만들면 이력이 갈라집니다(head 2개). `uv run pytest`의 `test_migrations_have_single_head`가 이를 잡아내며, `dev`를 반영한 뒤 자신의 마이그레이션 `down_revision`을 최신 head로 수정합니다.
+
 ### 새 도메인 추가
 
 1. `app/domains/<new>/`를 기존 도메인과 같은 구성으로 만듭니다.
 2. `app/tools/base.py`의 `Domain`에 값을 추가합니다.
-3. `app/tools/registry.py`와 `app/api/router.py`에 각각 한 줄씩 추가합니다.
+3. `app/tools/registry.py`, `app/api/router.py`, `app/db/models.py`에 각각 한 줄씩 추가합니다.
 4. `tests/domains/<new>/`, `evals/<new>/`를 만듭니다.
 
 ## 공통 규약
