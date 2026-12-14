@@ -29,7 +29,7 @@ class Settings(BaseSettings):
 
     # PostgreSQL (jipge-infra Docker 기준, AI 전용 계정·스키마 jipge_ai)
     db_host: str = "localhost"
-    db_port: int = 5432
+    db_port: int = 15432
     db_name: str = "jipge"
     db_user: str = "jipge_ai"
     db_password: SecretStr | None = None
