@@ -14,11 +14,13 @@ FastAPI, LangChain, LangGraph를 사용해 AI 추론, Agent 실행, 도메인 �
 
 ## 기술 스택
 
+팀 확정 버전은 [jipge-infra VERSIONS.md](https://github.com/team-soragae/jipge-infra/blob/main/VERSIONS.md)를 따릅니다. (AI: Python 3.12, FastAPI 0.165.x)
+
 | 구분 | 선택 | 선택 이유 |
 |---|---|---|
 | Python | 3.12 (`.python-version`) | AI·OCR 라이브러리 호환성이 가장 안정적인 버전 |
 | 의존성 관리 | [uv](https://docs.astral.sh/uv/) + `pyproject.toml` + `uv.lock` | 빠른 설치, lock 파일로 팀원 간 버전 통일, Python 버전 자동 설치 |
-| 웹 프레임워크 | FastAPI, Uvicorn | async 기반 API와 SSE 스트리밍, Pydantic 통합 |
+| 웹 프레임워크 | FastAPI 0.165.x, Uvicorn | async 기반 API와 SSE 스트리밍, Pydantic 통합 |
 | Agent | LangGraph, LangChain Core | StateGraph 기반 Agent와 Tool 인터페이스 (LLM 제공사 비종속) |
 | 설정 | pydantic-settings | 환경 변수 타입 검증, `.env` 지원 |
 | Lint / Format | Ruff | Linter와 Formatter를 한 도구로 통일, 빠른 속도 |
