@@ -221,3 +221,16 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ===========================================================================
+# jipge-ai 프로젝트 추가 설정 (위 기본 Python 템플릿은 수정하지 않음)
+# ===========================================================================
+# macOS
+.DS_Store
+
+# AI 성능 평가 실행 결과 (요약은 PR 본문 또는 jipge-docs로 공유)
+evals/*/results/*
+!evals/*/results/.gitkeep
+
+# 개인정보·저작권 등으로 저장소에 올릴 수 없는 평가 데이터
+evals/*/datasets/private/

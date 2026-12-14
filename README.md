@@ -1,1 +1,202 @@
-# ai
+# jipge-ai
+
+**집게(Jipge)** — 청년 1인 가구를 위한 개인 맞춤형 주거 AI Agent의 AI 서버입니다. (팀 소라게)
+
+FastAPI, LangChain, LangGraph를 사용해 AI 추론, Agent 실행, 도메인 기능 호출을 담당합니다.
+
+| Repository | 역할 |
+|---|---|
+| `jipge-frontend` | React 사용자 인터페이스 |
+| `jipge-backend` | Spring Boot: 인증·인가, 사용자 데이터, 대화·결과의 영속 저장 |
+| **`jipge-ai`** | **FastAPI: AI 추론, Agent 실행, 도메인 기능** |
+| `jipge-docs` | 프로젝트 문서 |
+
+## 기술 스택
+
+| 구분 | 선택 | 선택 이유 |
+|---|---|---|
+| Python | 3.12 (`.python-version`) | AI·OCR 라이브러리 호환성이 가장 안정적인 버전 |
+| 의존성 관리 | [uv](https://docs.astral.sh/uv/) + `pyproject.toml` + `uv.lock` | 빠른 설치, lock 파일로 팀원 간 버전 통일, Python 버전 자동 설치 |
+| 웹 프레임워크 | FastAPI, Uvicorn | async 기반 API와 SSE 스트리밍, Pydantic 통합 |
+| Agent | LangGraph, LangChain Core | StateGraph 기반 Agent와 Tool 인터페이스 (LLM 제공사 비종속) |
+| 설정 | pydantic-settings | 환경 변수 타입 검증, `.env` 지원 |
+| Lint / Format | Ruff | Linter와 Formatter를 한 도구로 통일, 빠른 속도 |
+| 테스트 | pytest, httpx(TestClient) | 표준적인 Python 테스트 도구, async 테스트는 anyio 플러그인 사용 |
+
+> LLM 제공사는 아직 확정되지 않아 제공사별 SDK는 설치하지 않았습니다.
+
+## 빠른 시작
+
+### 1. 사전 준비
+
+[uv](https://docs.astral.sh/uv/getting-started/installation/)를 설치합니다.
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh    # macOS / Linux
+```
+
+### 2. 설치
+
+```bash
+git clone https://github.com/team-soragae/jipge-ai.git
+cd jipge-ai
+uv sync                  # Python 3.12 설치 + .venv 생성 + 의존성 설치 (uv.lock 기준)
+cp .env.example .env     # 로컬 환경 변수 (필요한 값만 수정)
+```
+
+### 3. 서버 실행
+
+```bash
+uv run uvicorn app.main:app --reload
+```
+
+- Health Check: http://localhost:8000/health
+- API 문서(Swagger): http://localhost:8000/docs (`APP_ENV=prod`에서는 비활성화)
+
+### 4. 테스트 · 린트
+
+```bash
+uv run pytest                      # 기능 테스트 (실제 LLM·외부 API 호출 테스트 제외)
+uv run pytest -m llm               # 실제 LLM·외부 API 호출 테스트만 실행
+uv run pytest tests/domains/housing  # 특정 영역만 실행
+
+uv run ruff check .                # 린트
+uv run ruff check . --fix          # 자동 수정 가능한 항목 수정
+uv run ruff format .               # 포맷
+```
+
+### 5. AI 성능 평가
+
+```bash
+uv run python -m evals.<영역>.run --dataset evals/<영역>/datasets/<파일>.jsonl
+```
+
+평가 구조와 규칙은 [evals/README.md](evals/README.md)를 참고하세요.
+
+## 디렉터리 구조
+
+```
+jipge-ai/
+├── app/
+│   ├── main.py               # FastAPI 진입점 (라우터·예외 핸들러·로깅·Request ID)
+│   ├── api/
+│   │   ├── router.py         # /api/v1 라우터 모음 (모든 도메인 라우터 등록 완료)
+│   │   ├── health.py         # GET /health
+│   │   └── agent.py          # Agent 대화 API (SSE 예정)          [에이전트]
+│   ├── core/                 # 설정, 로깅, 공통 예외, Request ID 미들웨어 [공통]
+│   ├── schemas/              # 여러 모듈이 공유하는 API 스키마      [공통]
+│   ├── clients/              # 공용 외부 API Client (Backend 등)    [에이전트]
+│   ├── agent/                # LangGraph Agent (state, schemas, graph) [에이전트]
+│   ├── tools/                # 공통 Tool 규약(base) + Tool Registry [에이전트]
+│   └── domains/
+│       ├── housing/          # 주거 유형 비교·지역 추천·주거비 계산  [추천]
+│       ├── policy/           # 주거지원 정책 검색·자격 판정        [정책]
+│       └── contract/         # 계약 서류 OCR·위험 분석             [계약]
+├── tests/                    # 기능 테스트 (app 구조를 따름)
+├── evals/                    # AI 성능 평가 (영역별 datasets / run.py / results)
+├── .github/                  # Issue·PR 템플릿
+├── CONTRIBUTING.md           # 협업 가이드 (Projects, 브랜치, PR, 리뷰, Merge)
+├── pyproject.toml / uv.lock / .python-version
+└── .env.example
+```
+
+### 담당 영역 (GitHub Projects의 Part)
+
+| Part | 디렉터리 | 담당 |
+|---|---|---|
+| 추천 | `app/domains/housing/` | 혜빈 |
+| 정책 | `app/domains/policy/` | 용현 |
+| 계약 | `app/domains/contract/` | 화영 |
+| 에이전트 | `app/agent/`, `app/tools/` | 소민 |
+| 공통 | `app/core/`, `app/schemas/` | 공통 (변경 시 소민 리뷰) |
+| 플랫폼 | `jipge-backend` Repository | 현식 |
+
+### 모듈 의존 방향
+
+```
+api ──▶ agent ──▶ tools(registry) ──▶ domains/* ──▶ core
+ └──────────────────────────────────▶ domains/*/router  (Agent 없이 직접 호출)
+```
+
+- `domains/*`는 `agent`와 다른 도메인을 import하지 않습니다.
+- `agent`는 도메인 기능을 `tools/registry`를 통해서만 호출합니다.
+
+## 도메인 개발 방법
+
+각 도메인은 Agent 없이 독립적으로 개발하고 테스트할 수 있습니다. 예시는 `housing` 기준입니다.
+
+| 파일 | 작성 내용 |
+|---|---|
+| `schemas.py` | 입력·출력 Pydantic 모델 |
+| `service.py` | `async def 함수(req: 입력모델) -> 출력모델` 비즈니스 로직 |
+| `router.py` | 단독 실행 API (`/api/v1/housing/...`) |
+| `tools.py` | `make_tool()`로 service 함수를 감싸 `TOOLS`에 추가 → Agent가 사용 |
+| `client.py` (선택) | 도메인 전용 외부 API Client |
+| `config.py` (선택) | 도메인 전용 환경 변수 |
+| `tests/domains/housing/` | 기능 테스트 |
+| `evals/housing/` | AI 성능 평가 |
+
+### Tool 등록
+
+```python
+# app/domains/housing/tools.py
+from app.domains.housing.service import recommend_regions
+from app.tools.base import Domain, make_tool
+
+TOOLS = [
+    make_tool(
+        recommend_regions,
+        name="housing_recommend_regions",  # <도메인>_<동작> snake_case
+        description="사용자 조건에 맞는 거주 지역을 추천합니다.",
+        domain=Domain.HOUSING,
+    ),
+]
+```
+
+- Tool 이름은 `<도메인>_<동작>` 형식입니다. 규칙에 맞지 않으면 등록 시 오류가 납니다.
+- 입력 모델의 `Field(description=...)`이 LLM에 전달되는 인자 설명이 됩니다.
+- 실패 시 `app.core.exceptions`의 예외(`DomainError`, `ExternalAPIError` 등)를 raise 합니다.
+
+### 도메인 전용 환경 변수
+
+`app/core/config.py`를 수정하지 않고 도메인 폴더에 별도 설정을 둡니다.
+
+```python
+# app/domains/housing/config.py
+from functools import lru_cache
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class HousingSettings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_prefix="HOUSING_", extra="ignore")
+
+    some_api_key: SecretStr | None = None  # .env: HOUSING_SOME_API_KEY=...
+
+
+@lru_cache
+def get_housing_settings() -> HousingSettings:
+    return HousingSettings()
+```
+
+`.env.example`의 해당 도메인 섹션에 변수 이름만 추가합니다. (값은 비워둡니다)
+
+### 새 도메인 추가
+
+1. `app/domains/<new>/`를 기존 도메인과 같은 구성으로 만듭니다.
+2. `app/tools/base.py`의 `Domain`에 값을 추가합니다.
+3. `app/tools/registry.py`와 `app/api/router.py`에 각각 한 줄씩 추가합니다.
+4. `tests/domains/<new>/`, `evals/<new>/`를 만듭니다.
+
+## 공통 규약
+
+- **에러 응답**: `{code, message, detail, request_id}` (jipge-backend와 최종 합의 전 잠정안)
+- **Request ID**: `X-Request-ID` 헤더를 이어받거나 새로 생성하고(`app/core/middleware.py`), 모든 로그·에러 응답·응답 헤더에 포함합니다. 요청 로그에는 상태 코드와 소요 시간이 함께 남습니다.
+- **로깅**: `logging.getLogger(__name__)`을 사용합니다. 개인정보는 로그에 남기지 않습니다.
+
+## 협업
+
+브랜치 전략, Issue·PR 작성, 리뷰, Merge 규칙은 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고하세요.
+
+- GitHub Projects: [[집게] 주거 AI 에이전트](https://github.com/orgs/team-soragae/projects/1)
