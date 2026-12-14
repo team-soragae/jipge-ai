@@ -1,15 +1,31 @@
 <!--
-PR 제목: [FEAT] / [FIX] / [REFACTOR] / [DOCS] / [CHORE] 작업 요약
+PR 제목은 커밋 형식을 따릅니다: <type>(<scope>): <subject>
+예) feat(agent): 복합 요청 의존성 분석 추가
+Squash merge 시 PR 제목이 그대로 dev의 커밋 메시지가 됩니다.
 Reviewers와 Labels는 사이드바에서 설정합니다. 본문에 적지 마세요.
 -->
 
 ## 관련 Issue
 
-<!-- dev로 Merge되면 Issue가 자동으로 닫힙니다. -->
+<!--
+같은 Repository: Closes #번호 (dev로 Merge되면 Issue가 자동으로 닫힘)
+여러 PR이 필요한 Issue: 마지막 PR에서만 Closes, 나머지는 Refs #번호
+다른 Repository: Refs team-soragae/<저장소>#번호
+-->
 
 - Closes #
 
+## 관련 요구사항
+
+- REQ-
+
 ## 작업 내용
+
+-
+
+## 설계 결정 / 변경 이유
+
+<!-- 고려한 대안과 선택 이유를 적어주세요. Squash merge 후에도 PR에 근거가 남습니다. -->
 
 -
 
@@ -20,6 +36,14 @@ Reviewers와 Labels는 사이드바에서 설정합니다. 본문에 적지 마�
 - [ ] `uv run pytest`:
 - [ ] `uv run ruff check .` / `uv run ruff format --check .`:
 - [ ] (해당 시) AI 성능 평가: 데이터셋 / 실행 설정 / 주요 지표
+
+## 영향 범위
+
+<!-- 해당 항목을 체크하고 내용을 적어주세요. 스키마 변경은 영향받는 담당자의 리뷰가 필요합니다. -->
+
+- [ ] API / Tool / 카드 / SSE 스키마 변경
+- [ ] DB / 환경 변수 / 의존성 변경
+- [ ] 다른 Repository 수정 필요
 
 ## 산출물 및 참고 자료
 
@@ -32,6 +56,7 @@ Reviewers와 Labels는 사이드바에서 설정합니다. 본문에 적지 마�
 - [ ] 관련 Issue를 연결했습니다.
 - [ ] Issue의 완료 조건을 충족했습니다.
 - [ ] 변경 사항을 테스트했습니다.
+- [ ] 오류 및 예외 상황을 검증했습니다.
 - [ ] 불필요한 코드와 디버깅 로그(print 등)를 제거했습니다.
 - [ ] 개인정보, API Key 등 민감정보가 코드·로그·데이터·커밋에 포함되지 않았습니다.
 - [ ] 필요한 문서(README 등)와 API 명세를 업데이트했습니다.

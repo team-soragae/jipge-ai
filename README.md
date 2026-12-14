@@ -9,7 +9,8 @@ FastAPI, LangChain, LangGraph를 사용해 AI 추론, Agent 실행, 도메인 �
 | `jipge-frontend` | React 사용자 인터페이스 |
 | `jipge-backend` | Spring Boot: 인증·인가, 사용자 데이터, 대화·결과의 영속 저장 |
 | **`jipge-ai`** | **FastAPI: AI 추론, Agent 실행, 도메인 기능** |
-| `jipge-docs` | 프로젝트 문서 |
+| `jipge-infra` | 공통 배포 설정 (각 서비스의 Dockerfile은 서비스 Repository에 둠, 제안) |
+| `jipge-docs` | 프로젝트 문서 (요구사항 정의서, 서버 간 인터페이스 명세, 협업 규칙) |
 
 ## 기술 스택
 
@@ -197,6 +198,7 @@ def get_housing_settings() -> HousingSettings:
 
 ## 협업
 
-브랜치 전략, Issue·PR 작성, 리뷰, Merge 규칙은 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고하세요.
+브랜치 전략, 커밋 규칙, Issue·PR 작성, 리뷰, Merge 규칙은 [CONTRIBUTING.md](CONTRIBUTING.md)를 참고하세요.
+팀 공통 규칙의 기준 문서는 jipge-docs의 「집게(Jipge) Git 협업 규칙」입니다.
 
 - GitHub Projects: [[집게] 주거 AI 에이전트](https://github.com/orgs/team-soragae/projects/1)

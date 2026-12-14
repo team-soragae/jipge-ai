@@ -30,7 +30,7 @@
 evals/<영역>/
 ├── run.py              # 평가 실행 진입점 (evaluate() 구현)
 ├── datasets/           # 평가 데이터셋 (.jsonl) — git 커밋
-│   └── private/        # 공유 불가 데이터 — git 제외
+│   └── private/        # 재배포 제약이 있는 데이터 — git 제외
 └── results/            # 실행 결과 (.json) — git 제외
 ```
 
@@ -48,8 +48,10 @@ uv run python -m evals.housing.run --dataset evals/housing/datasets/<파일>.jso
 ## 데이터셋 규칙
 
 - 형식은 JSON Lines(`.jsonl`)이며 한 줄에 평가 케이스 하나를 둡니다. 필드 구성은 영역별 담당자가 정합니다.
-- **실제 개인정보(이름, 연락처, 주민등록번호, 실제 계약서 원본 등)는 `datasets/`에 커밋하지 않습니다.**
-  가명 처리·합성 데이터만 커밋하고, 그 외 데이터는 `datasets/private/`에 두거나 팀이 합의한 별도 저장소를 사용합니다.
+- **모든 Repository가 Public이므로 평가에는 합성·비식별 데이터만 사용합니다.**
+  실제 개인정보(이름, 연락처, 주민등록번호 등), 실제 계약서·등기부 원본은 로컬을 포함해 평가 데이터로 사용하지 않습니다.
+- `datasets/private/`(git 제외)는 개인정보가 없지만 라이선스상 재배포가 제한된 데이터에만 사용합니다.
+  이 경우 데이터를 구하는 방법을 `datasets/` 안의 README에 남겨 다른 팀원이 재현할 수 있게 합니다.
 - 데이터셋 출처와 생성 방법은 각 영역의 `datasets/` 안에 README로 남깁니다.
 
 ## 결과 공유
