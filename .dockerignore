@@ -1,0 +1,20 @@
+# git, 에디터
+.git
+.github
+.vscode
+.idea
+.DS_Store
+
+# 비밀 값 (환경 변수는 컨테이너를 실행할 때 넣어요)
+.env
+
+# 로컬 가상환경, 캐시 (이미지 안에서 새로 만들어요)
+.venv
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+
+# 운영 이미지에 필요 없는 것
+tests
+evals
