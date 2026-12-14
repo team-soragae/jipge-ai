@@ -15,6 +15,7 @@ from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import RequestContextMiddleware
+from app.db.session import dispose_engine
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +25,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     logger.info("%s started (env=%s)", settings.app_name, settings.app_env)
     yield
+    await dispose_engine()
     logger.info("%s stopped", settings.app_name)
 
 
