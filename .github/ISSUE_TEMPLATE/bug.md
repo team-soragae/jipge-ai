@@ -7,7 +7,8 @@ title: "[BUG] "
 <!--
 담당자, 상태(Status), 우선순위(Priority), 파트(Part), 반복 주기(Iteration), 마일스톤, 라벨은
 Issue 사이드바와 GitHub Projects에서 설정합니다. 본문에 적지 마세요.
-로그와 스크린샷에 개인정보, API Key, 토큰이 포함되지 않도록 마스킹해주세요.
+jipge-ai Issue의 Part는 작업 영역에 따라 추천, 정책, 계약, 에이전트, 공통 중 하나를 고릅니다.
+로그와 스크린샷에 개인정보, API Key, 토큰이 포함되지 않도록 마스킹해주세요. (프롬프트·LLM 응답 로그 포함)
 -->
 
 ## 오류 내용
@@ -30,7 +31,7 @@ Issue 사이드바와 GitHub Projects에서 설정합니다. 본문에 적지 �
 
 ## 참고 자료 및 로그
 
-<!-- 브랜치·커밋, 실행 환경, 요청 ID(X-Request-ID), 에러 로그, 관련 이슈 등 -->
+<!-- 브랜치·커밋, 실행 환경(OS, Python 버전, APP_ENV), 요청 ID(X-Request-ID), API 요청·응답, 에러 로그, 관련 이슈 등 -->
 
 ```text
 

@@ -7,6 +7,7 @@ title: "[TASK] "
 <!--
 담당자, 상태(Status), 우선순위(Priority), 파트(Part), 반복 주기(Iteration), 마일스톤, 라벨은
 Issue 사이드바와 GitHub Projects에서 설정합니다. 본문에 적지 마세요.
+jipge-ai Issue의 Part는 작업 영역에 따라 추천, 정책, 계약, 에이전트, 공통 중 하나를 고릅니다.
 -->
 
 ## 작업 목적
@@ -37,5 +38,7 @@ Issue 사이드바와 GitHub Projects에서 설정합니다. 본문에 적지 �
 -
 
 ## 참고 사항
+
+<!-- 다른 Repository 이슈는 team-soragae/<저장소>#번호로 연결해주세요. -->
 
 - 관련 이슈: #
