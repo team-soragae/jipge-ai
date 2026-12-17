@@ -1,0 +1,144 @@
+# `policy_search_notices` Tool 입출력 명세 초안
+
+> 기존 용현 명세의 FIND_NOTICES와 QUESTION을 하나의 Tool로 옮긴 초안이다. 공고 조회와 자유 질문 RAG를 한 Tool에 두는 것은 D-33의 결정이며, 용현은 내부 operation과 입력 구조를 변경할 수 있다.
+
+## 1. 기본 정보와 책임
+
+| 항목 | 내용 |
+| --- | --- |
+| 담당자 | 용현 |
+| 상태 | 초안 |
+| Task | `FIND_NOTICES`, `SEARCH_NOTICE_TEXT` |
+| 관련 | REQ-028·035·036, D-29·31~33 |
+| 회원 전용 | 아니요 |
+| 읽기 전용 | 예 |
+| 함수 | `async def policy_search_notices(req: PolicySearchRequest) -> ToolResult[PolicySearchData]` |
+
+하는 일: 지역별 공고 목록 조회, 공고문 자유 질문 원문 문단 검색.
+
+하지 않는 일: 자격 판정, 지원금 계산, 검색 근거 밖 답변 생성.
+
+## 2. 호출 조건
+
+| 항목 | 내용 |
+| --- | --- |
+| 선행 작업 | 추천 결과의 시군구 코드 또는 사용자 질문 정규화 |
+| 필수 state | 공고 목록은 없음, 원문 문단 검색은 question |
+| 권한 | 비회원 가능 |
+| 사용자 ID | 사용하지 않음 |
+| 의존 데이터 | 공고 DB, 공고문 chunk·embedding |
+
+## 3. Task 인자
+
+| Task | 필드 | 타입 | 필수 | 설명 |
+| --- | --- | --- | --- | --- |
+| FIND_NOTICES | `district_codes` | `list[str]` | 아니요 | 비면 서울 전체 |
+| SEARCH_NOTICE_TEXT | `question` | `str` | 예 | 완결된 질문 |
+| SEARCH_NOTICE_TEXT | `policy_ids` | `list[str]` | 아니요 | 검색 범위 |
+
+## 4. Tool 입력
+
+| 필드 | 타입 | 필수 | nullable | 기본값 | 범위·enum | 단위 | 출처 | 설명 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `operation` | enum | 예 | 아니요 | - | `LIST_NOTICES`, `SEARCH_PASSAGES` | - | ADAPTER_DERIVED | Task→Adapter 매핑 |
+| `district_codes` | `list[str]` | 조건부 | 아니요 | `[]` | 5자리 | - | `[LLM_ARGUMENT, PREVIOUS_RESULT]` | 구 목록 |
+| `question` | `str` | 조건부 | 예 | `null` | 길이 제한 확인 | - | LLM_ARGUMENT | 검색 질문 |
+| `policy_ids` | `list[str]` | 아니요 | 아니요 | `[]` | 정책 ID | - | LLM_ARGUMENT | 검색 범위 |
+| `top_k` | `int` | 원문 문단 검색 시 | 아니요 | 설정값 | `[담당자 확인 필요]` | 개 | SERVER_CONTEXT | 검색 개수 |
+| `execution_context` | 공통 모델 | 예 | 아니요 | - | 공통 계약 | - | SERVER_CONTEXT | 데이터 버전 |
+
+## 5. 처리 규칙과 버전
+
+`LIST_NOTICES`:
+
+1. 코드 중복 제거
+2. 모집 중 또는 30일 안에 시작하는 공고 조회
+3. 구별 최대 3건, 마감 임박순
+4. 없으면 최근 공고와 다음 모집 예상 시기
+5. 서울 전체 공고 포함
+
+`SEARCH_PASSAGES`:
+
+1. 질문·정책 필터 적용
+2. 공고문 chunk 검색
+3. 상위 원문 문단과 출처 반환
+4. 근거가 없으면 `NO_RESULT`
+
+- `rule_version`: 사용하지 않으면 `null`
+- `data_version`: 공고·인덱스 snapshot
+
+## 6. ToolResult 출력
+
+| 필드 | 타입 | 필수 | 설명 |
+| --- | --- | --- | --- |
+| `notices` | `list[Notice]` | 예 | 목록 작업 외에는 `[]` |
+| `passages` | `list[NoticePassage]` | 예 | 검색 작업 외에는 `[]` |
+
+`Notice`: notice ID, 정책 ID, 제목, sigungu code, 접수기간·상태, 이전 공고 여부, 다음 예상 시기, URL.
+
+`NoticePassage`: 원문, 공고명, 페이지·조항·chunk ID, URL. 검색 score는 ToolResult에만 보존 가능하며 Card·LLM에는 제외한다.
+
+## 7. Card DTO
+
+| 항목 | 내용 |
+| --- | --- |
+| type | `NoticeListCard` |
+| schema version | `1` (초안) |
+| 제외 | 검색 score·embedding·내부 chunk 메타 |
+| 표시 | 공고명·지역·접수기간·상태·링크·최근/예상 안내 |
+| fallbackText | `[담당자 확인 필요]` 카드 한두 문장 요약 템플릿(500자 이내, LLM 미사용) |
+
+원문 문단 검색은 별도 카드 없이 답변 근거로만 사용할 수 있다. `[담당자 확인 필요]`
+
+## 8. LLM Summary
+
+목록: 공고명, 지역, 접수 상태·기간, URL, 이전 공고·예상 시기.
+
+검색: 원문 문단, 제목, 페이지·조항, URL.
+
+근거가 없으면 답변을 생성하지 않도록 빈 결과 상태를 전달한다.
+
+## 9. 부족 정보와 reason code
+
+| 조건 | 처리 |
+| --- | --- |
+| district_codes 없음 | 서울 전체 조회, 부족 정보 아님 |
+| 원문 문단 검색인데 question 없음 | Adapter 입력 오류, Tool 미호출 |
+
+reason code 예시: `POLICY_NO_ACTIVE_NOTICE`, `POLICY_USING_PREVIOUS_NOTICE`, `POLICY_NO_SUPPORTING_PASSAGE`.
+
+## 10. 오류와 실행 정책
+
+| kind | code | retryable | 조건 |
+| --- | --- | --- | --- |
+| INPUT | `POLICY_INVALID_DISTRICT_CODE` | 아니요 | 코드 오류 |
+| INPUT | `MISSING_REQUIRED_VALUE` | 아니요 | 검색 질문 없음 |
+| TRANSIENT | `EXTERNAL_API_ERROR` | 1회 | 공고 데이터 장애 |
+| TRANSIENT | `TIMEOUT` | 1회 | 검색 시간 초과 |
+
+공고 저장 데이터가 있으면 기준일과 warning을 포함해 정상 결과로 대체한다.
+
+## 11. 개인정보와 로그
+
+사용자 개인정보를 입력·결과에 포함하지 않는다. 로그에는 질문 원문을 남기지 않고 request ID, operation, 필터 개수, 결과 개수, 상태, 시간만 남긴다.
+
+## 12. 예시와 검수 기준
+
+아래 JSON은 `data` 간단 예시다. 실제 ToolResult는 공통 응답 형식을 사용한다.
+
+```json
+{
+  "status": "OK",
+  "data": {
+    "notices": [{"notice_id": "notice_1", "sigungu_code": "11440", "apply_status": "UPCOMING"}],
+    "passages": []
+  }
+}
+```
+
+- [ ] 구별 최대 3건·마감 임박순
+- [ ] 서울 전체 공고 중복 제거
+- [ ] 최근 공고·예상 시기 대체 안내
+- [ ] 원문 문단 Recall@5 평가
+- [ ] 근거 없는 답변 방지
+- [ ] `[담당자 확인 필요]` top-k·일반 공고 범위
