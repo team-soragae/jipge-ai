@@ -4,6 +4,7 @@
 이미 받은 파일은 건너뛰므로, 하루 호출 제한(API별 10,000회)에 걸려도 다음 날 다시 실행하면
 이어서 받는다. 단, 최근 2개월은 신고 기한(계약 후 30일)이 지나지 않아 거래가 계속 늘어나므로
 실행할 때마다 다시 받는다. 응답 해석(동 코드 변환 등)은 parse_rent가 한다.
+매매 다운로드(download_trade)도 API 목록과 저장 폴더만 바꿔 이 모듈의 run()을 쓴다.
 
 실행 예:
     uv run python -m app.domains.housing.batch.download_rent
@@ -92,10 +93,16 @@ def parse_response(text: str) -> int:
 
 
 def fetch_page(
-    client: httpx.Client, btype: str, key: str, gu: str, ym: str, page: int
+    client: httpx.Client,
+    btype: str,
+    key: str,
+    gu: str,
+    ym: str,
+    page: int,
+    apis: dict[str, tuple[str, str]] = RENT_APIS,
 ) -> str | None:
     """한 페이지를 받는다. 연결 실패·서버 오류는 1번 다시 시도하고, 그래도 실패하면 None."""
-    service, operation = RENT_APIS[btype]
+    service, operation = apis[btype]
     params = {
         "serviceKey": key,
         "LAWD_CD": gu,
@@ -138,21 +145,25 @@ def download_type(
     gu_codes: list[str],
     months: list[str],
     refresh_months: frozenset[str] = frozenset(),
+    apis: dict[str, tuple[str, str]] = RENT_APIS,
+    out_dir: Path | None = None,
 ) -> int:
     """주택 유형 하나를 받고, 이번에 실제로 호출한 횟수를 돌려준다.
 
     refresh_months에 든 달은 이미 받은 파일이 있어도 다시 받는다.
+    apis·out_dir를 바꾸면 매매처럼 다른 실거래 API도 받을 수 있다(기본: 전월세).
     """
+    out_dir = out_dir or OUT_DIR
     calls = 0
     for gu in gu_codes:
         for ym in months:
             page, total_pages = 1, 1
             while page <= total_pages:
-                path = OUT_DIR / btype / gu / f"{ym}_p{page}.xml"
+                path = out_dir / btype / gu / f"{ym}_p{page}.xml"
                 if path.exists() and ym not in refresh_months:
                     text = path.read_text(encoding="utf-8")
                 else:
-                    text = fetch_page(client, btype, key, gu, ym, page)
+                    text = fetch_page(client, btype, key, gu, ym, page, apis)
                     calls += 1
                     if text is None:
                         break  # 이 달은 저장하지 않았으니 다음 실행 때 다시 받는다
@@ -166,16 +177,22 @@ def download_type(
     return calls
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="국토부 전월세 실거래가 원본 다운로드")
+def run(
+    argv: list[str] | None,
+    apis: dict[str, tuple[str, str]],
+    out_dir: Path,
+    description: str,
+) -> int:
+    """명령줄 인자를 읽어 apis의 주택 유형들을 out_dir에 받는다."""
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument(
         "--months", type=int, default=25, help="이번 달부터 거꾸로 받을 개월 수 (기본 25)"
     )
     parser.add_argument(
         "--types",
         nargs="+",
-        choices=list(RENT_APIS),
-        default=list(RENT_APIS),
+        choices=list(apis),
+        default=list(apis),
         help="받을 주택 유형 (기본: 4종 모두)",
     )
     parser.add_argument("--gu", nargs="+", help="구 코드 5자리 (기본: 서울 25개 구)")
@@ -200,11 +217,17 @@ def main(argv: list[str] | None = None) -> int:
     with httpx.Client(timeout=TIMEOUT_SEC) as client:
         for btype in args.types:
             try:
-                total_calls += download_type(client, key, btype, gu_codes, months, refresh_months)
+                total_calls += download_type(
+                    client, key, btype, gu_codes, months, refresh_months, apis, out_dir
+                )
             except StopDownload as e:
                 logger.error("[%s] 중단: %s", btype, e)
     logger.info("끝. 이번 실행 호출 %d회", total_calls)
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    return run(argv, RENT_APIS, OUT_DIR, "국토부 전월세 실거래가 원본 다운로드")
 
 
 if __name__ == "__main__":
