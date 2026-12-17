@@ -11,9 +11,10 @@
 | 3 | `uv run python -m app.domains.housing.batch.parse_rent` | `data/raw/rent/` | `data/processed/rent_transactions.csv` | #35 |
 | 4 | `uv run python -m app.domains.housing.batch.download_trade` | 국토부 매매 API | `data/raw/trade/` | #36 |
 | 5 | `uv run python -m app.domains.housing.batch.parse_trade` | `data/raw/trade/` | `data/processed/sale_transactions.csv` | #36 |
+| 6 | `uv run python -m app.domains.housing.batch.collect_base_rate` | 한국은행 ECOS API | `data/raw/base_rate/`, `data/processed/base_rates.csv` | #39 |
 
 - `data/`는 git에 올리지 않아요. 원본 파일은 각자 받아요.
-- 다운로드는 `.env`의 `HOUSING_DATA_GO_KR_API_KEY`(공공데이터포털 Decoding 키)가 필요해요.
+- 국토부 다운로드는 `.env`의 `HOUSING_DATA_GO_KR_API_KEY`(공공데이터포털 Decoding 키), 금리 수집은 `HOUSING_ECOS_API_KEY`(한국은행 ECOS 인증키)가 필요해요.
 - 매일 자동 실행은 데이터 갱신 배치(#44)에서 설정해요.
 
 ## 2. 국토부 실거래 다운로드 (전월세·매매 공통)
@@ -64,3 +65,17 @@
 | 직거래 (`dealingGbn`) | 가족 간 거래 등 시세보다 낮은 경우가 많음. 아파트 중간값이 중개거래의 절반 이하 | 25,774 |
 | 토지임대부 (`landLeaseholdGbn=Y`) | 땅값이 빠진 가격 | 47 |
 | 법정동 없음 | 구 코드와 동 이름이 맞지 않는 원본 오류 | 4 |
+
+## 5. 기준 금리 `base_rates.csv`
+
+전월세 전환율 계산(D-27)에 쓰는 금리예요. 테이블 정의서 v2.0의 `base_rates`와 같은 컬럼이에요.
+
+| 컬럼 | 설명 |
+| --- | --- |
+| `base_month` | 기준 월 (YYYY-MM) |
+| `rate` | 연 % |
+| `source` | 출처 이름 |
+
+- 출처: 한국은행 ECOS 통계표 `121Y002` 예금은행 수신금리(신규취급액 기준) → 항목 `BEABAA211` 정기예금
+- 최근 25개월을 받아요. 한국은행은 1~2개월 늦게 발표하므로 최근 달은 비어 있을 수 있고, 계산에는 가장 최근 값을 써요.
+- 갱신 주기는 월 1회예요(NFR-034).
