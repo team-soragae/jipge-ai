@@ -19,6 +19,8 @@ class HousingSettings(BaseSettings):
 
     # 공공데이터포털 인증키(Decoding 키). 국토부 전월세·매매 실거래가 API
     data_go_kr_api_key: SecretStr | None = None
+    # 한국은행 ECOS Open API 인증키. 기준 금리(정기예금 평균 금리)
+    ecos_api_key: SecretStr | None = None
 
 
 @lru_cache
