@@ -1,7 +1,7 @@
 # 지원정책 도메인 설계 초안
 
-- 작성일: 2026-12-17
-- 상태: **초안**
+- 작성일: 2026-12-17 (수정 2026-12-18)
+- 상태: **초안** (월세 지원 2개 정책 확정 제안)
 - 담당: 용현
 - 관련: REQ-028·033~038, D-30~33, NFR-005·018
 
@@ -27,14 +27,17 @@
 
 ## 3. P0 정책 범위
 
-| 제안 ID | 정책 | 확인 |
+| ID | 정책 | 상태 |
 | --- | --- | --- |
-| `MOLIT_YOUTH_MONTHLY_RENT` | 국토부 청년월세 지원 | `[담당자 확인 필요]` |
-| `SEOUL_YOUTH_MONTHLY_RENT` | 서울시 청년월세 지원 | `[담당자 확인 필요]` |
-| `SH_YOUTH_PURCHASE_RENTAL` | SH 청년 매입임대 | `[담당자 확인 필요]` |
-| `YOUTH_SAFE_HOUSING` | 청년안심주택 | `[담당자 확인 필요]` |
+| `MOLIT_YOUTH_MONTHLY_RENT` | 국토부 청년월세 지원 | 확정 제안(2026-12-18, 용현). 규칙은 정책 판정 설계서 v1.0 |
+| `SEOUL_YOUTH_MONTHLY_RENT` | 서울시 청년월세 지원 | 확정 제안(2026-12-18, 용현). 규칙은 정책 판정 설계서 v1.0 |
+| `SH_YOUTH_PURCHASE_RENTAL` | SH 청년 매입임대 | M1 이후. 회차별 모집공고라 공고 수집 방식(ai #52)을 먼저 정한다 |
+| `YOUTH_SAFE_HOUSING` | 청년안심주택 | M1 이후. 위와 같음 |
 
 행복주택, 중개보수·이사비 지원, 장기안심주택은 P1이다.
+
+- 판정 조건·기준값·근거 쪽수: jipge-docs [정책 판정 설계서 v1.0](https://github.com/team-soragae/jipge-docs/blob/main/design/집게-정책-판정-설계서-v1.0.md)
+- 입력·출력 형식: [`policy_judge_eligibility` 명세 v0.2](../tools/policy_judge_eligibility.md)
 
 ## 4. 판정 규칙
 
@@ -96,13 +99,14 @@ UNKNOWN
 
 ## 9. 담당자 확인 필요
 
-12/18 정책 판정 설계서에 적으면 소민이 이 문서에 옮긴다.
+월세 지원 2개 정책 기준으로 2026-12-18에 채웠다(용현). SH·안심주택은 M1 이후 다시 확인한다.
 
-- [ ] P0 정책 ID와 정책별 rule version 형식
-- [ ] 기존 5개 정책에서 제거·추가되는 입력 필드
-- [ ] 부모 소득·재산·군 복무·수급 상태의 state 경로
-- [ ] 정책별 reason code와 근거 매핑 구조
-- [ ] 중복 수혜 규칙과 주거비 비교 적용 순서
-- [ ] 탭 실행 `compare_housing_cost`(API 명세 v2.0)가 `policy_judge_eligibility`의 주거비 비교 로직을 재사용하는 진입점인지, 별도 Tool 명세가 필요한지
+- [x] P0 정책 ID와 정책별 rule version 형식: 3절, 명세 v0.2 5절(`policy-rules-2026.1`)
+- [x] 기존 5개 정책에서 제거·추가되는 입력 필드: 명세 v0.2 4절
+- [x] 부모 소득·재산·군 복무·수급 상태의 state 경로: 명세 v0.2 4절(`conditions.originHousehold.*`, `conditions.person.militaryServiceMonths`, `conditions.benefit.*`). 공통 계약 5.3절·상태 설계서 3절 반영은 소민에게 요청
+- [x] 정책별 reason code와 근거 매핑 구조: 명세 v0.2 6.2·9절
+- [x] 중복 수혜 규칙과 주거비 비교 적용 순서: 중복 수혜는 조건 `DUPLICATE_BENEFIT`으로 상태 집계에 포함하고, 주거비 비교는 `ELIGIBLE`일 때만 만든다(명세 v0.2 5절)
+- [x] 탭 실행 `compare_housing_cost`: `policy_judge_eligibility`의 주거비 계산을 재사용하는 탭 진입점(공통 계약 7.3절)
+- [ ] SH 청년 매입임대·청년안심주택 판정 조건(M1 이후)
 - [ ] `policy_search_notices`의 operation 구성(`LIST_NOTICES`·`SEARCH_PASSAGES`)과 입력 구조
 - [ ] 검색 top-k와 Recall@5 평가 데이터셋
