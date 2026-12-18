@@ -1,0 +1,25 @@
+name: PR draft notify
+on:
+  pull_request:
+    types: [ready_for_review, converted_to_draft]
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send to Discord
+        env:
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          ACTION: ${{ github.event.action }}
+          TITLE: ${{ github.event.pull_request.title }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          if [ "$ACTION" = "ready_for_review" ]; then
+            MSG="✅ Draft 해제"
+          else
+            MSG="📝 Draft로 전환"
+          fi
+          jq -n --arg m "$MSG" --arg t "$TITLE" --arg a "$AUTHOR" --arg u "$URL" \
+            '{content: "\($m): \($t) (by \($a))\n\($u)", allowed_mentions: {parse: []}}' \
+          | curl -sS --fail-with-body -H "Content-Type: application/json" -d @- "$WEBHOOK"
