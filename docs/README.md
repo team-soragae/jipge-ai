@@ -127,7 +127,7 @@ docs/
 
 - 정책 Tool 2개 구성은 D-33 결정을 따른다. `policy_search_notices` 안의 operation 구성과 입력 구조만 검토한다
 - 고정 판정 근거와 자유 질문 RAG의 구분
-- 주거비 비교를 판정 결과에 포함하는 방식. 탭 실행 `compare_housing_cost`(API 명세)가 같은 로직을 재사용하는지
+- 주거비 비교를 판정 결과에 포함하는 방식. 탭 실행 `compare_housing_cost`는 같은 로직을 재사용하는 탭 진입점으로 정함(용현 리뷰)
 - 정책 enum·reason code·누락 정보 처리
 
 ### 화영 — 위험분석·계약
@@ -144,7 +144,7 @@ P0 계약 Tool은 보고서 조회(`contract_get_report`)와 법령 검색(`cont
 - 보고서 질문에 필요한 상세 필드와 마스킹 범위
 - 일반 법령 질문(보고서와 무관한 질문)까지 `contract_search_law` 범위를 넓힐지
 - Tool 이름과 출력 필드를 실제 구현에 맞게 변경
-- 위험 등급 enum: 이 문서는 `NO_RISK_SIGNAL/NEEDS_REVIEW/RISK_SIGNAL_FOUND`, 테이블 정의서 `risk_analyses.overall_level`은 `NO_SIGNAL/CHECK_NEEDED/SIGNAL`이라 한쪽으로 맞춰야 함
+- 위험 등급 enum: 공통 계약은 테이블 정의서 값(`NO_SIGNAL/CHECK_NEEDED/SIGNAL`, 항목 결과는 `UNKNOWN` 추가)으로 맞춤. 도메인 문서·Tool 명세의 예시는 담당자가 OCR·위험분석 설계서 기준으로 수정
 
 업로드·OCR·추출값 확인·위험분석 실행은 사용자 확인 절차가 있으므로 Agent Tool에서 제외했다. 이 판단도 실제 흐름과 다르면 의견을 남긴다.
 
@@ -226,4 +226,4 @@ Tool 명세를 `확정`으로 바꾸는 기준은 다음 세 가지다.
 | AI-DOC-03 | 보고서 질문 상세 필드·마스킹 범위, 일반 법령 질문 지원 여부 | 화영 | contract domain/tools | 구현 전 필요 |
 | AI-DOC-04 | 보고서 조회용 내부 API `GET /internal/v1/results/{resultId}?memberId=` 추가 | 현식·소민 | contract_get_report | 구현 전 필요 |
 | AI-DOC-05 | Task 상태·Task→Tool mapping 최종안 | 소민·도메인 담당 | runtime, task catalog | 통합 전 필요 |
-| AI-DOC-06 | 탭 실행 `compare_housing_cost`와 `policy_judge_eligibility` 주거비 비교의 관계(재사용 진입점 / 별도 명세) | 용현 | common-contract 7.3, policy | 차단 아님 |
+| AI-DOC-06 | 탭 실행 `compare_housing_cost`와 `policy_judge_eligibility` 주거비 비교의 관계 → 재사용 탭 진입점, 별도 명세 없음(정함, 용현 리뷰) | 용현 | common-contract 7.3, policy | 해결 |

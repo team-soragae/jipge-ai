@@ -177,7 +177,8 @@ SEARCH_NOTICE_TEXT      → policy_search_notices
 | --- | --- |
 | 정책 판정 | `ELIGIBLE`, `INELIGIBLE`, `NEED_MORE_INFO`, `NOT_SUPPORTED` |
 | 조건별 판정 | `PASS`, `FAIL`, `UNKNOWN` |
-| 위험분석 표시 | `NO_RISK_SIGNAL`, `NEEDS_REVIEW`, `RISK_SIGNAL_FOUND` |
+| 위험분석 전체 등급 | `NO_SIGNAL`, `CHECK_NEEDED`, `SIGNAL` (테이블 정의서 `risk_analyses.overall_level`) |
+| 위험분석 항목 결과 | 전체 등급 3개 + `UNKNOWN`. `UNKNOWN`은 전체 등급 계산에서 빼고 개수는 항상 표시(OCR·위험분석 설계서 7.3절) |
 | 공고 상태 | `UPCOMING`, `OPEN`, `CLOSED`, `ALWAYS_OPEN` |
 | 경고 심각도 | `INFO`, `WARNING` |
 
@@ -392,7 +393,7 @@ LLM Summary   = 답변 생성용 최소 요약
 | `contract_search_law` | - | 답변 근거용 일시 결과이므로 신규 저장하지 않음 |
 | `contract_list_reports` | - | 기존 이력 조회이므로 신규 저장하지 않음 |
 
-`compare_housing_cost`는 API 명세 v2.0의 탭 실행(`POST /ai/v1/tools/{tool}/runs`) Tool 목록에 있다. 채팅에서는 D-33에 따라 주거비 비교가 `judge_eligibility` 결과에 포함되고, 탭에서는 `compare_housing_cost`로 따로 실행해 `analysis_results.tool = compare_housing_cost`로 저장한다. `[담당자 확인 필요]` 탭의 `compare_housing_cost`가 `policy_judge_eligibility`의 주거비 비교 로직을 재사용하는 진입점인지, 별도 Tool 명세가 필요한지(용현).
+`compare_housing_cost`는 API 명세 v2.0의 탭 실행(`POST /ai/v1/tools/{tool}/runs`) Tool 목록에 있다. 채팅에서는 D-33에 따라 주거비 비교가 `judge_eligibility` 결과에 포함되고, 탭에서는 `compare_housing_cost`로 따로 실행해 `analysis_results.tool = compare_housing_cost`로 저장한다. 탭의 `compare_housing_cost`는 별도 Tool 명세 없이 `policy_judge_eligibility`의 주거비 계산 로직을 재사용하는 탭 진입점이다. `HousingCostCompareCard`는 탭에서만 쓰고 채팅에서는 보내지 않는다(용현 리뷰).
 
 저장 대상 결과는 테이블의 NOT NULL 계약에 맞게 `rule_version`과 `data_version`을 반드시 문자열로 채운다. 해당 개념을 사용하지 않으면 `NOT_APPLICABLE`을 기록한다. 저장하지 않는 일시 결과는 공통 응답 형식에서 `null`을 사용할 수 있다. 이 문서는 새 Tool enum이나 테이블 변경을 요구하지 않는다.
 
