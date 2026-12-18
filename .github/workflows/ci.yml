@@ -1,0 +1,27 @@
+name: CI
+
+on:
+    pull_request:
+    push:
+        branches: [main]
+
+jobs:
+    check:
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v7
+            - uses: astral-sh/setup-uv@v10
+            - run: uv sync --locked
+            - run: uv run ruff check .
+            - run: uv run ruff format --check .
+            - run: uv run pytest
+
+    image:
+        needs: check
+        permissions:
+            contents: read
+            packages: write
+        uses: team-soragae/jipge-infra/.github/workflows/docker-image.yml@main
+        with:
+            image-name: jipge-ai
+            push: ${{ github.event_name == 'push' }}
