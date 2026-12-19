@@ -5,19 +5,24 @@
 """
 
 import json
+from collections.abc import AsyncIterator
 from typing import Any, Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, Header
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
 from ulid import ULID
 
 from app.clients.valkey import get_valkey
+from app.core.exceptions import NotFoundError
 
 router = APIRouter(tags=["agent"])
 
 TURN_EVENTS_KEY = "turn:{turn_id}:events"
 TURN_EVENTS_TTL_SECONDS = 600  # 재연결 대비 보관 10분 (인터페이스 명세 4.4)
+XREAD_BLOCK_MS = 3000  # 새 이벤트를 기다리는 시간. 클라이언트 socket_timeout(5초)보다 짧아야 한다
+END_EVENTS = {"done", "error"}  # 이 이벤트를 보내면 스트림을 닫는다
 
 
 class CamelModel(BaseModel):
@@ -66,3 +71,38 @@ async def create_turn(conversation_id: str, body: CreateTurnRequest) -> CreateTu
     await valkey.expire(key, TURN_EVENTS_TTL_SECONDS)
 
     return CreateTurnResponse(turn_id=turn_id, events_url=f"/ai/v1/turns/{turn_id}/events")
+
+
+async def require_turn_access(turn_id: str) -> str:
+    """턴 이벤트 Stream이 있는지 확인하고 키를 돌려준다. 없으면 404.
+
+    SSE 응답이 시작된 뒤에는 상태 코드를 바꿀 수 없다.
+    그래서 엔드포인트보다 먼저 도는 의존성(Depends)에서 확인한다.
+    """
+    # TODO: 인증을 붙이면 본인 턴인지도 여기서 확인한다
+    key = TURN_EVENTS_KEY.format(turn_id=turn_id)
+    if not await get_valkey().exists(key):
+        raise NotFoundError("턴을 찾을 수 없습니다")
+    return key
+
+
+@router.get("/turns/{turn_id}/events", response_class=EventSourceResponse)
+async def stream_turn_events(
+    key: str = Depends(require_turn_access),
+    last_event_id: str | None = Header(default=None),
+) -> AsyncIterator[ServerSentEvent]:
+    """Stream의 이벤트를 SSE로 보낸다. 재연결이면 Last-Event-ID 다음 이벤트부터 보낸다."""
+    last_id = last_event_id or "0"
+    valkey = get_valkey()
+
+    while True:
+        result = await valkey.xread({key: last_id}, block=XREAD_BLOCK_MS)
+        if not result:
+            continue
+
+        _, entries = result[0]
+        for entry_id, fields in entries:
+            yield ServerSentEvent(id=entry_id, event=fields["event"], raw_data=fields["data"])
+            last_id = entry_id
+            if fields["event"] in END_EVENTS:
+                return
