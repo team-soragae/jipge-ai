@@ -11,6 +11,7 @@ from fastapi import FastAPI
 
 from app.api import health
 from app.api.router import api_router
+from app.clients.valkey import close_valkey
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
@@ -26,6 +27,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("%s started (env=%s)", settings.app_name, settings.app_env)
     yield
     await dispose_engine()
+    await close_valkey()
     logger.info("%s stopped", settings.app_name)
 
 
