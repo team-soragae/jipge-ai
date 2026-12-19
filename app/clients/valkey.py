@@ -22,6 +22,7 @@ def get_valkey() -> Redis:
         host=settings.valkey_host,
         port=settings.valkey_port,
         password=settings.valkey_password.get_secret_value() if settings.valkey_password else None,
+        decode_responses=True,  # bytes 대신 str로 받는다. 이벤트 JSON·Stream ID가 모두 텍스트
     )
 
 
