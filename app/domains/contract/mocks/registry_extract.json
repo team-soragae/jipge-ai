@@ -1,0 +1,34 @@
+{
+  "documentId": "doc_mock_0001",
+  "status": "REVIEW",
+  "expiresAt": null,
+  "extracted": {
+    "issuedDate": "2026-12-15",
+    "address": "서울 마포구 월드컵로 999, ○○아파트 101동 1203호",
+    "ownerMasked": "○○신탁",
+    "entries": [
+      {
+        "section": "GAPGU",
+        "rankNo": "2",
+        "purpose": "OWNERSHIP_TRANSFER",
+        "registeredAt": "2019-05-20",
+        "holderMasked": "김*수"
+      },
+      {
+        "section": "GAPGU",
+        "rankNo": "3",
+        "purpose": "TRUST",
+        "registeredAt": "2023-06-12",
+        "holderMasked": "○○신탁"
+      },
+      {
+        "section": "EULGU",
+        "rankNo": "1",
+        "purpose": "MORTGAGE",
+        "registeredAt": "2021-03-02",
+        "holderMasked": "○○은행",
+        "maxClaimKrw": 240000000
+      }
+    ]
+  }
+}
