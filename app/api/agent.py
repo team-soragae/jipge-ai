@@ -4,11 +4,13 @@
 M1은 키워드로 Task를 고르고 목업 Tool 결과로 카드를 보낸다. Spring 연결·LLM은 아직 없다.
 """
 
+import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header
+from fastapi import APIRouter, BackgroundTasks, Depends, Header
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -26,6 +28,9 @@ TURN_EVENTS_KEY = "turn:{turn_id}:events"
 TURN_EVENTS_TTL_SECONDS = 600  # 재연결 대비 보관 10분 (인터페이스 명세 4.4)
 XREAD_BLOCK_MS = 3000  # 새 이벤트를 기다리는 시간. 클라이언트 socket_timeout(5초)보다 짧아야 한다
 END_EVENTS = {"done", "error"}  # 이 이벤트를 보내면 스트림을 닫는다
+TOKEN_DELAY_SECONDS = 0.05  # token 사이 쉬는 시간. 화면에서 글자가 흐르는 속도
+
+logger = logging.getLogger(__name__)
 
 
 class CamelModel(BaseModel):
@@ -85,38 +90,69 @@ def _card_event(card: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+async def _publish(key: str, event: str, data: dict[str, Any]) -> None:
+    """이벤트 하나를 턴 Stream에 넣는다."""
+    await get_valkey().xadd(key, {"event": event, "data": json.dumps(data, ensure_ascii=False)})
+
+
+def _split_tokens(text: str) -> list[str]:
+    """문장을 단어 조각으로 나눈다. 조각을 다 붙이면 원래 문장이 된다."""
+    words = text.split(" ")
+    return [word + " " for word in words[:-1]] + [words[-1]]
+
+
+async def _run_turn(key: str, text: str) -> None:
+    """응답 뒤에 실행한다. card → token 조각들 → done. 실패하면 error를 보낸다."""
+    try:
+        task = classify_task(text)
+        if task is None:
+            answer = UNSUPPORTED_TEXT
+        else:
+            tool_name, build_card, answer = TASK_HANDLERS[task]
+            card = build_card(load_mock_result(tool_name))
+            await _publish(key, "card", _card_event(card))
+        for piece in _split_tokens(answer):
+            await asyncio.sleep(TOKEN_DELAY_SECONDS)
+            await _publish(key, "token", {"text": piece})
+        # TODO: Spring 완료 보고를 붙이면 assistantMessageId·stateVersion을 그 응답 값으로 바꾼다
+        await _publish(key, "done", {"assistantMessageId": "echo", "stateVersion": 0})
+    except Exception:
+        # 사용자 문장 원문은 로그에 남기지 않는다(common.md 6절)
+        logger.exception("턴 실행 실패")
+        # TODO: 결과 저장을 붙이면 partial을 실패 보고 결과로 정한다(인터페이스 명세 4.3)
+        await _publish(
+            key,
+            "error",
+            {
+                "code": "AI_FAILED",
+                "detail": "답변을 가져오지 못했습니다. 잠시 후 다시 시도해주세요.",
+                "retryable": True,
+                "partial": False,
+            },
+        )
+
+
 @router.post(
     "/conversations/{conversation_id}/turns",
     status_code=202,
     response_model=CreateTurnResponse,
 )
-async def create_turn(conversation_id: str, body: CreateTurnRequest) -> CreateTurnResponse:
-    """턴을 접수하고 이벤트(status → card → token → done)를 Stream에 넣는다.
+async def create_turn(
+    conversation_id: str, body: CreateTurnRequest, background_tasks: BackgroundTasks
+) -> CreateTurnResponse:
+    """턴을 접수한다. 첫 status만 넣고 202를 돌려준다.
 
-    지원하지 않는 질문이면 card 없이 안내 token만 보낸다.
+    나머지 이벤트(card → token 조각들 → done)는 응답 뒤에 _run_turn이 넣는다.
+    status를 202 전에 넣어야 GET이 키 없음(404)을 받지 않는다. 첫 status 3초 이내(명세 4.2).
     """
     # TODO: Spring 턴 접수(/internal/v1/conversations/{id}/turns) 연결 후 응답의 turnId를 쓴다
     turn_id = f"t_{ULID()}"
     key = TURN_EVENTS_KEY.format(turn_id=turn_id)
 
-    events: list[tuple[str, dict[str, Any]]] = [
-        ("status", {"phase": "STARTED", "message": "답변을 준비하고 있어요"}),
-    ]
-    task = classify_task(body.input.text)
-    if task is None:
-        events.append(("token", {"text": UNSUPPORTED_TEXT}))
-    else:
-        tool_name, build_card, text = TASK_HANDLERS[task]
-        card = build_card(load_mock_result(tool_name))
-        events.append(("card", _card_event(card)))
-        events.append(("token", {"text": text}))
-    # TODO: Spring 완료 보고를 붙이면 assistantMessageId·stateVersion을 그 응답 값으로 바꾼다
-    events.append(("done", {"assistantMessageId": "echo", "stateVersion": 0}))
-
-    valkey = get_valkey()
-    for event, data in events:
-        await valkey.xadd(key, {"event": event, "data": json.dumps(data, ensure_ascii=False)})
-    await valkey.expire(key, TURN_EVENTS_TTL_SECONDS)
+    await _publish(key, "status", {"phase": "STARTED", "message": "답변을 준비하고 있어요"})
+    await get_valkey().expire(key, TURN_EVENTS_TTL_SECONDS)
+    # TODO: 120초 강제 종료·재시작 실패 처리는 Task Manager(ai#20)에서 한다
+    background_tasks.add_task(_run_turn, key, body.input.text)
 
     return CreateTurnResponse(turn_id=turn_id, events_url=f"/ai/v1/turns/{turn_id}/events")
 
