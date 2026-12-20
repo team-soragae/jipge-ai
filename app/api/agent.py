@@ -6,7 +6,6 @@ Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 사용자 
 """
 
 import asyncio
-import json
 import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
@@ -19,6 +18,7 @@ from ulid import ULID
 
 from app.agent.cards import build_policy_card, build_region_card
 from app.agent.intent import TaskName, classify_task
+from app.api.streams import EVENTS_TTL_SECONDS, publish_event
 from app.clients import spring
 from app.clients.valkey import get_valkey
 from app.core.exceptions import NotFoundError
@@ -27,7 +27,6 @@ from app.tools.mock_results import load_mock_result
 router = APIRouter(tags=["agent"])
 
 TURN_EVENTS_KEY = "turn:{turn_id}:events"
-TURN_EVENTS_TTL_SECONDS = 600  # 재연결 대비 보관 10분 (인터페이스 명세 4.4)
 XREAD_BLOCK_MS = 3000  # 새 이벤트를 기다리는 시간. 클라이언트 socket_timeout(5초)보다 짧아야 한다
 END_EVENTS = {"done", "error"}  # 이 이벤트를 보내면 스트림을 닫는다
 TOKEN_DELAY_SECONDS = 0.05  # token 사이 쉬는 시간. 화면에서 글자가 흐르는 속도
@@ -98,11 +97,6 @@ def _card_event(card: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-async def _publish(key: str, event: str, data: dict[str, Any]) -> None:
-    """이벤트 하나를 턴 Stream에 넣는다."""
-    await get_valkey().xadd(key, {"event": event, "data": json.dumps(data, ensure_ascii=False)})
-
-
 def _split_tokens(text: str) -> list[str]:
     """문장을 단어 조각으로 나눈다. 조각을 다 붙이면 원래 문장이 된다."""
     words = text.split(" ")
@@ -127,7 +121,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
             tool_name, build_card, answer = TASK_HANDLERS[task]
             tool_result = load_mock_result(tool_name)
             component = _card_event(build_card(tool_result))
-            await _publish(key, "card", component)
+            await publish_event(key, "card", component)
             components.append(component)
             # M1 목업은 Tool 입력이 없다. input은 빈 dict로 보낸다
             results.append(
@@ -140,7 +134,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
             )
         for piece in _split_tokens(answer):
             await asyncio.sleep(TOKEN_DELAY_SECONDS)
-            await _publish(key, "token", {"text": piece})
+            await publish_event(key, "token", {"text": piece})
 
         report = {
             "assistantMessage": answer,
@@ -153,7 +147,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
             "timings": {},
         }
         completed = await spring.complete_turn(turn["turnId"], report)
-        await _publish(
+        await publish_event(
             key,
             "done",
             {
@@ -181,7 +175,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
         except Exception:
             logger.exception("턴 실패 보고 실패")
         # TODO: 결과 저장을 붙이면 partial을 실패 보고 결과로 정한다(인터페이스 명세 4.3)
-        await _publish(
+        await publish_event(
             key,
             "error",
             {
@@ -219,8 +213,8 @@ async def create_turn(
     turn_id = turn["turnId"]
     key = TURN_EVENTS_KEY.format(turn_id=turn_id)
 
-    await _publish(key, "status", {"phase": "STARTED", "message": "답변을 준비하고 있어요"})
-    await get_valkey().expire(key, TURN_EVENTS_TTL_SECONDS)
+    await publish_event(key, "status", {"phase": "STARTED", "message": "답변을 준비하고 있어요"})
+    await get_valkey().expire(key, EVENTS_TTL_SECONDS)
     # TODO: 120초 강제 종료·재시작 실패 처리는 Task Manager(ai#20)에서 한다
     background_tasks.add_task(_run_turn, key, turn, body.input.text)
 
