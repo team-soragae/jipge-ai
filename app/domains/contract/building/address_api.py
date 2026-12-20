@@ -21,10 +21,12 @@ ADDRESS_API_URL = "https://business.juso.go.kr/addrlink/addrLinkApi.do"
 TIMEOUT_SEC = 10
 MAX_ATTEMPTS = 2  # 첫 시도 + 1회 재시도 (NFR-035)
 
+
 class AddressAPIError(ExternalAPIError):
     """도로명주소 API 오류. 메시지는 사용자 응답에 나가므로 내부 정보는 로그에만 남긴다."""
 
     message = "주소 검색에 실패했습니다."
+
 
 @dataclass(frozen=True)
 class AddressInfo:
@@ -40,6 +42,7 @@ class AddressInfo:
     bd_mgt_sn: str | None  # 건물관리번호
     road_addr: str | None  # 도로명주소(표시용)
     bd_kdcd: str | None  # 공동주택 여부(1: 공동주택, 0: 비공동주택)
+
 
 async def get_address_info(
     user_address: str, *, client: httpx.AsyncClient | None = None
@@ -61,9 +64,9 @@ async def get_address_info(
 
     if client is None:
         async with httpx.AsyncClient(timeout=TIMEOUT_SEC) as new_client:
-            response = await _get_with_retry(new_client, params)
+            response = await _post_with_retry(new_client, params)
     else:
-        response = await _get_with_retry(client, params)
+        response = await _post_with_retry(client, params)
 
     results = response.json()["results"]
 
@@ -75,11 +78,15 @@ async def get_address_info(
     addresses = results["juso"] or []
     return addresses[0] if addresses else None
 
-async def _get_with_retry(client: httpx.AsyncClient, params: dict[str, Any]) -> httpx.Response:
-    """연결 실패·서버 오류는 1번 다시 시도"""
+
+async def _post_with_retry(client: httpx.AsyncClient, form: dict[str, Any]) -> httpx.Response:
+    """연결 실패·서버 오류는 1번 다시 시도한다.
+
+    승인키가 URL에 남지 않도록 POST 본문으로 보낸다(httpx 요청 로그에는 URL이 기록된다).
+    """
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            response = await client.get(ADDRESS_API_URL, params=params, timeout=TIMEOUT_SEC)
+            response = await client.post(ADDRESS_API_URL, data=form, timeout=TIMEOUT_SEC)
         except httpx.TransportError as e:
             # 예외 메시지에는 인증키가 든 URL이 있으므로 예외 종류만 남긴다
             logger.warning("주소 검색 연결 실패(%s) %d/%d", type(e).__name__, attempt, MAX_ATTEMPTS)
