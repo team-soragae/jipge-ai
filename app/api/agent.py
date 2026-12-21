@@ -158,17 +158,20 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
     except Exception:
         # 사용자 문장 원문은 로그에 남기지 않는다(common.md 6절)
         logger.exception("턴 실행 실패")
-        # TODO: 실패 보고 자체가 실패할 때 처리 (지금 가짜는 실패하지 않는다)
-        await spring.fail_turn(
-            turn["turnId"],
-            {
-                "code": "AI_FAILED",
-                "retryable": True,
-                "partialText": None,
-                "components": components,
-                "trace": {},
-            },
-        )
+        # 실패 보고가 실패해도 error 이벤트는 보낸다. 안 보내면 화면이 끝을 영영 못 받는다
+        try:
+            await spring.fail_turn(
+                turn["turnId"],
+                {
+                    "code": "AI_FAILED",
+                    "retryable": True,
+                    "partialText": None,
+                    "components": components,
+                    "trace": {},
+                },
+            )
+        except Exception:
+            logger.exception("턴 실패 보고 실패")
         # TODO: 결과 저장을 붙이면 partial을 실패 보고 결과로 정한다(인터페이스 명세 4.3)
         await _publish(
             key,
