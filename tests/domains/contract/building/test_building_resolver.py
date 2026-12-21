@@ -267,7 +267,7 @@ async def test_resolve_returns_ledger_not_found_when_no_title(address):
 
 @pytest.mark.anyio
 async def test_resolve_returns_error_when_title_call_fails(address):
-    fetcher = make_fetcher({"title": BuildingLedgerAPIError(detail="HTTP 500")})
+    fetcher = make_fetcher({"title": BuildingLedgerAPIError("HTTP 500")})
 
     result = await resolve_building(address, fetcher=fetcher)
 
@@ -292,7 +292,7 @@ async def test_resolve_marks_missing_when_area_call_fails(address):
         {
             "title": [APT_101],
             "expos": [UNIT_1203],
-            "expos_pubuse_area": BuildingLedgerAPIError(detail="HTTP 500"),
+            "expos_pubuse_area": BuildingLedgerAPIError("HTTP 500"),
         }
     )
 

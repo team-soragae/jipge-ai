@@ -46,7 +46,7 @@ def test_parse_items_returns_empty_when_no_items():
 def test_parse_items_raises_on_error_result_code():
     with pytest.raises(BuildingLedgerAPIError) as exc_info:
         parse_items(_body(None, 0, code="30"))
-    assert "30" in str(exc_info.value.detail)
+    assert "30" in str(exc_info.value.cause)
 
 
 @pytest.mark.parametrize("data", [None, [], {"response": "x"}])
@@ -163,7 +163,7 @@ async def test_fetch_error_does_not_expose_key(address):
             await fetch_building_ledger("title", address, client=client)
 
     assert "abc" not in str(exc_info.value)
-    assert "abc" not in str(exc_info.value.detail)
+    assert "abc" not in str(exc_info.value.cause)
 
 
 @pytest.mark.anyio
@@ -224,3 +224,12 @@ async def test_fetch_wraps_non_transport_request_error(address, error_type):
         with pytest.raises(BuildingLedgerAPIError):
             await fetch_building_ledger("title", address, client=client)
     assert calls == 1
+
+
+def test_error_cause_is_not_sent_in_response_detail():
+    # 공통 오류 처리기는 detail을 응답에 담으므로 내부 원인은 cause에만 둔다
+    error = BuildingLedgerAPIError("[30] SERVICE KEY IS NOT REGISTERED ERROR.")
+
+    assert error.detail is None
+    assert error.message == "건축물대장 조회에 실패했습니다."
+    assert "30" in error.cause

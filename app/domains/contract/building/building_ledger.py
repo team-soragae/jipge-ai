@@ -39,10 +39,15 @@ BUILDING_OPERATIONS = {
 class BuildingLedgerAPIError(ExternalAPIError):
     """건축물대장 API 조회 실패.
 
-    message는 사용자 응답에 나가므로 고정하고, 원인은 detail에 담아 로그·디버깅에만 쓴다.
+    message와 detail은 공통 오류 처리기가 사용자 응답에 그대로 담으므로 내부 정보를 넣지 않는다.
+    원인(결과 코드, HTTP 상태 등)은 cause에 따로 담아 로그·디버깅에만 쓴다.
     """
 
     message = "건축물대장 조회에 실패했습니다."
+
+    def __init__(self, cause: str | None = None) -> None:
+        super().__init__()
+        self.cause = cause
 
 
 class IncompleteResultError(BuildingLedgerAPIError):
@@ -53,23 +58,21 @@ class IncompleteResultError(BuildingLedgerAPIError):
         self.total_count = total_count
         self.items = items
         super().__init__(
-            detail=(
-                f"전체 데이터를 다 받지 못했습니다({operation_key}): "
-                f"전체 {total_count}건 중 {len(items)}건 조회"
-            )
+            f"전체 데이터를 다 받지 못했습니다({operation_key}): "
+            f"전체 {total_count}건 중 {len(items)}건 조회"
         )
 
 
 def error_detail(error: BuildingLedgerAPIError) -> str:
-    """디버깅용 오류 설명. detail이 없으면 message."""
-    return str(error.detail or error.message)
+    """디버깅용 오류 설명. cause가 없으면 message."""
+    return str(error.cause or error.message)
 
 
 def _get_service_key() -> str:
     key = get_contract_settings().data_go_kr_api_key
     if key is None:
         logger.error("CONTRACT_DATA_GO_KR_API_KEY가 설정되지 않았습니다.")
-        raise BuildingLedgerAPIError(detail="CONTRACT_DATA_GO_KR_API_KEY 없음")
+        raise BuildingLedgerAPIError("CONTRACT_DATA_GO_KR_API_KEY 없음")
     # Encoding 키를 넣었을 때 이중 인코딩되지 않도록 한 번 디코딩한다(Decoding 키는 그대로)
     return unquote(key.get_secret_value())
 
@@ -88,24 +91,24 @@ def _build_base_params(address: AddressInfo) -> dict[str, str]:
 def parse_items(data: Any) -> tuple[list[dict[str, Any]], int]:
     """응답 JSON에서 item 목록과 전체 건수를 꺼낸다."""
     if not isinstance(data, dict) or not isinstance(data.get("response"), dict):
-        raise BuildingLedgerAPIError(detail=f"예상과 다른 응답 구조: {str(data)[:300]}")
+        raise BuildingLedgerAPIError(f"예상과 다른 응답 구조: {str(data)[:300]}")
 
     response = data["response"]
     header = response.get("header") or {}
 
     result_code = header.get("resultCode")
     if result_code != "00":
-        raise BuildingLedgerAPIError(detail=f"[{result_code}] {header.get('resultMsg')}")
+        raise BuildingLedgerAPIError(f"[{result_code}] {header.get('resultMsg')}")
 
     body = response.get("body") or {}
     if not isinstance(body, dict):
-        raise BuildingLedgerAPIError(detail=f"예상과 다른 body 구조: {str(body)[:300]}")
+        raise BuildingLedgerAPIError(f"예상과 다른 body 구조: {str(body)[:300]}")
 
     try:
         total_count = int(body.get("totalCount") or 0)
     except (TypeError, ValueError):
         raise BuildingLedgerAPIError(
-            detail=f"totalCount 값이 숫자가 아님: {body.get('totalCount')!r}"
+            f"totalCount 값이 숫자가 아님: {body.get('totalCount')!r}"
         ) from None
 
     items = body.get("items")
@@ -113,13 +116,13 @@ def parse_items(data: Any) -> tuple[list[dict[str, Any]], int]:
     if not items:
         return [], total_count
     if not isinstance(items, dict):
-        raise BuildingLedgerAPIError(detail=f"예상과 다른 items 구조: {str(items)[:300]}")
+        raise BuildingLedgerAPIError(f"예상과 다른 items 구조: {str(items)[:300]}")
 
     item = items.get("item") or []
     if isinstance(item, dict):
         item = [item]
     if not isinstance(item, list):
-        raise BuildingLedgerAPIError(detail=f"예상과 다른 item 구조: {str(item)[:300]}")
+        raise BuildingLedgerAPIError(f"예상과 다른 item 구조: {str(item)[:300]}")
 
     return item, total_count
 
@@ -145,13 +148,13 @@ async def _get_with_retry(
             )
             if attempt == MAX_ATTEMPTS:
                 raise BuildingLedgerAPIError(
-                    detail=f"요청 실패({operation_key}): {type(e).__name__}"
+                    f"요청 실패({operation_key}): {type(e).__name__}"
                 ) from None
             continue
         except httpx.RequestError as e:
             # 연결 오류가 아닌 요청 오류(응답 해석 실패, 리다이렉트 초과 등)는 다시 시도하지 않는다
             raise BuildingLedgerAPIError(
-                detail=f"요청 실패({operation_key}): {type(e).__name__}"
+                f"요청 실패({operation_key}): {type(e).__name__}"
             ) from None
         if response.status_code >= 500 and attempt < MAX_ATTEMPTS:
             logger.warning(
@@ -163,11 +166,9 @@ async def _get_with_retry(
             )
             continue
         if response.status_code >= 400:
-            raise BuildingLedgerAPIError(
-                detail=f"HTTP {response.status_code} 오류({operation_key})"
-            )
+            raise BuildingLedgerAPIError(f"HTTP {response.status_code} 오류({operation_key})")
         return response
-    raise BuildingLedgerAPIError(detail=f"요청 실패({operation_key})")  # 반복문 안에서 끝난다
+    raise BuildingLedgerAPIError(f"요청 실패({operation_key})")  # 반복문 안에서 끝난다
 
 
 async def fetch_building_ledger(
@@ -230,7 +231,7 @@ async def _fetch_all_pages(
             data = response.json()
         except ValueError:
             raise BuildingLedgerAPIError(
-                detail=f"JSON이 아닌 응답({operation_key}): {response.text[:300]}"
+                f"JSON이 아닌 응답({operation_key}): {response.text[:300]}"
             ) from None
 
         items, total_count = parse_items(data)
