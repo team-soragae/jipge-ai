@@ -169,3 +169,14 @@ def test_extract_address_info_pads_missing_sub_number():
     info = extract_address_info({**JUSO, "lnbrSlno": "0"})
 
     assert info.ji == "0000"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error_type", [httpx.DecodingError, httpx.TooManyRedirects])
+async def test_get_address_info_wraps_non_transport_request_error(error_type):
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise error_type("bad", request=request)
+
+    async with _client(handler) as client:
+        with pytest.raises(AddressAPIError):
+            await get_address_info("테스트로 1", client=client)

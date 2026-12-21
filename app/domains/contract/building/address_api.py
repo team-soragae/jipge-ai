@@ -93,6 +93,10 @@ async def _post_with_retry(client: httpx.AsyncClient, form: dict[str, Any]) -> h
             if attempt == MAX_ATTEMPTS:
                 raise AddressAPIError() from None
             continue
+        except httpx.RequestError as e:
+            # 연결 오류가 아닌 요청 오류(응답 해석 실패, 리다이렉트 초과 등)는 다시 시도하지 않는다
+            logger.warning("주소 검색 요청 실패(%s)", type(e).__name__)
+            raise AddressAPIError() from None
         if response.status_code >= 500 and attempt < MAX_ATTEMPTS:
             logger.warning(
                 "주소 검색 서버 오류 HTTP %d %d/%d", response.status_code, attempt, MAX_ATTEMPTS
