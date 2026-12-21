@@ -18,7 +18,7 @@ from ulid import ULID
 
 from app.agent.cards import build_policy_card, build_region_card
 from app.agent.intent import TaskName, classify_task
-from app.api.streams import EVENTS_TTL_SECONDS, publish_event
+from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
 from app.clients import spring
 from app.clients.valkey import get_valkey
 from app.core.exceptions import NotFoundError
@@ -27,8 +27,6 @@ from app.tools.mock_results import load_mock_result
 router = APIRouter(tags=["agent"])
 
 TURN_EVENTS_KEY = "turn:{turn_id}:events"
-XREAD_BLOCK_MS = 3000  # 새 이벤트를 기다리는 시간. 클라이언트 socket_timeout(5초)보다 짧아야 한다
-END_EVENTS = {"done", "error"}  # 이 이벤트를 보내면 스트림을 닫는다
 TOKEN_DELAY_SECONDS = 0.05  # token 사이 쉬는 시간. 화면에서 글자가 흐르는 속도
 
 logger = logging.getLogger(__name__)
@@ -240,17 +238,5 @@ async def stream_turn_events(
     last_event_id: str | None = Header(default=None),
 ) -> AsyncIterator[ServerSentEvent]:
     """Stream의 이벤트를 SSE로 보낸다. 재연결이면 Last-Event-ID 다음 이벤트부터 보낸다."""
-    last_id = last_event_id or "0"
-    valkey = get_valkey()
-
-    while True:
-        result = await valkey.xread({key: last_id}, block=XREAD_BLOCK_MS)
-        if not result:
-            continue
-
-        _, entries = result[0]
-        for entry_id, fields in entries:
-            yield ServerSentEvent(id=entry_id, event=fields["event"], raw_data=fields["data"])
-            last_id = entry_id
-            if fields["event"] in END_EVENTS:
-                return
+    async for event in read_events(key, last_event_id):
+        yield event

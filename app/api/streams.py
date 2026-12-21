@@ -4,13 +4,36 @@
 """
 
 import json
+from collections.abc import AsyncIterator
 from typing import Any
+
+from fastapi.sse import ServerSentEvent
 
 from app.clients.valkey import get_valkey
 
 EVENTS_TTL_SECONDS = 600  # 재연결 대비 보관 10분 (인터페이스 명세 4.4)
+XREAD_BLOCK_MS = 3000  # 새 이벤트를 기다리는 시간. 클라이언트 socket_timeout(5초)보다 짧아야 한다
+END_EVENTS = {"done", "error"}  # 이 이벤트를 보내면 스트림을 닫는다
 
 
 async def publish_event(key: str, event: str, data: dict[str, Any]) -> None:
     """이벤트 하나를 Stream에 넣는다."""
     await get_valkey().xadd(key, {"event": event, "data": json.dumps(data, ensure_ascii=False)})
+
+
+async def read_events(key: str, last_event_id: str | None) -> AsyncIterator[ServerSentEvent]:
+    """Stream 이벤트를 끝 이벤트(done·error)까지 읽는다. 재연결이면 그 다음부터."""
+    last_id = last_event_id or "0"
+    valkey = get_valkey()
+
+    while True:
+        result = await valkey.xread({key: last_id}, block=XREAD_BLOCK_MS)
+        if not result:
+            continue
+
+        _, entries = result[0]
+        for entry_id, fields in entries:
+            yield ServerSentEvent(id=entry_id, event=fields["event"], raw_data=fields["data"])
+            last_id = entry_id
+            if fields["event"] in END_EVENTS:
+                return
