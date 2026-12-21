@@ -2,7 +2,7 @@
 
 M1 점검(위험분석 탭 S08)이 실제 서버로 한 바퀴 돌도록 세 개만 목업으로 둔다.
 - POST /documents → 202 {documentId, runId, expiresAt}. 파일은 받기만 하고 OCR은 하지 않는다
-- GET /documents/{documentId} → 추출값 목업 (화영 #94 목업을 API 응답 모양으로 바꿔서)
+- GET /documents/{documentId} → 추출값 목업 (API 명세 135행 응답 모양 그대로)
 - POST /documents/{documentId}/analyze → 202 {runId}. 목업 보고서를 Spring에 저장한다
 실행 이벤트는 탭 실행과 같은 GET /runs/{runId}/events로 받는다.
 근거: API 명세 v2.0 134~140행, OCR·위험분석 설계서 2·4·9.4절.
@@ -24,7 +24,6 @@ from app.api.runs import publish_run_error, start_run, subject_from_jwt
 from app.api.streams import publish_event
 from app.clients import spring
 from app.core.exceptions import JipgeError
-from app.domains.contract.mocks import load_registry_extract
 from app.tools.mock_results import load_mock_result
 
 router = APIRouter(tags=["documents"])
@@ -35,33 +34,6 @@ logger = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10MB (REQ-039, D-24)
 ALLOWED_CONTENT_TYPES = {"application/pdf", "image/jpeg", "image/png"}  # PDF·JPG·PNG
 DOCUMENT_TTL = timedelta(hours=1)  # 원본·추출값 보관 1시간 (D-19)
-
-# 설계서 4.1절 항목 순서. 목록 항목은 빈 목록이면 "해당 없음"이다(4.2절)
-SCALAR_KEYS = ["issuedDate", "uniqueNo", "address", "buildingUse", "exclusiveArea"]
-LIST_KEYS = [
-    "owners",
-    "provisionalSeizures",
-    "seizures",
-    "auctions",
-    "trusts",
-    "provisionalRegistrations",
-    "mortgages",
-    "jeonseRights",
-    "leaseRegistrations",
-]
-REQUIRED_KEYS = ["issuedDate", "address", "owners"]  # 분석 진행에 필요한 항목 (REQ-042)
-# 화영 목업 entries[].purpose → 설계서 4.1절 목록 key
-PURPOSE_TO_KEY = {
-    "OWNERSHIP_TRANSFER": "owners",
-    "TRUST": "trusts",
-    "MORTGAGE": "mortgages",
-    "PROVISIONAL_SEIZURE": "provisionalSeizures",
-    "SEIZURE": "seizures",
-    "AUCTION": "auctions",
-    "PROVISIONAL_REGISTRATION": "provisionalRegistrations",
-    "JEONSE_RIGHT": "jeonseRights",
-    "LEASE_REGISTRATION": "leaseRegistrations",
-}
 
 
 class FileTooLargeError(JipgeError):
@@ -128,64 +100,20 @@ async def _finish_extract(key: str) -> None:
 
 @router.get("/documents/{document_id}")
 async def get_document(document_id: str, request: Request) -> dict[str, Any]:
-    """추출값 조회 (M1 목업). 응답 모양은 API 명세 135행, 항목은 설계서 4.1·4.2절.
-
-    [확인] 화영 목업(registry_extract.json)은 extracted.entries 모양이라 API 응답과 다르다.
-    여기서 fields[] 모양으로 바꿔서 돌려준다.
-    """
+    """추출값 조회 (M1 목업). 응답 모양은 API 명세 135행, fields[]는 설계서 4.1·4.2절."""
     # TODO(화영): documentId가 있는지·본인 것인지·만료(410 DOCUMENT_EXPIRED) 확인
     _require_member(request)
-    mock = load_registry_extract()
-    fields = _to_fields(mock["extracted"])
-    missing = [f["key"] for f in fields if f["key"] in REQUIRED_KEYS and f["status"] == "EMPTY"]
-    return {
-        "status": mock["status"],
-        "fields": fields,
-        "warnings": [],
-        "missingRequired": missing,
-        "issuedDateWarning": False,  # 발급 1개월 초과 경고. 목업 발급일은 최근이다
-        "expiresAt": mock["expiresAt"],
-    }
+    return _load_document()
 
 
-def _to_fields(extracted: dict[str, Any]) -> list[dict[str, Any]]:
-    """화영 목업 extracted → 설계서 4.2절 fields[] (M1 목업 변환).
+def _load_document() -> dict[str, Any]:
+    """목업 등기부 문서를 읽는다. expiresAt은 지금부터 1시간 뒤로 채운다.
 
-    - 값이 있으면 EXTRACTED, 없으면 EMPTY(읽지 못함). 목록은 빈 목록 + EXTRACTED = 해당 없음
-    - holderType은 목업에 없어서 이름이 가려진 모양(*)이면 PERSON, 아니면 CORPORATION으로 둔다
+    값은 보고서 카드 목업(contract_risk_report_card.json)과 같은 매물이다(신탁·근저당 각 1건).
     """
-    lists: dict[str, list[dict[str, Any]]] = {k: [] for k in LIST_KEYS}
-    for entry in extracted.get("entries", []):
-        list_key = PURPOSE_TO_KEY.get(entry["purpose"])
-        if list_key is None:
-            continue
-        holder = entry["holderMasked"]
-        item = {
-            "rankNo": entry["rankNo"],
-            "registeredAt": entry["registeredAt"],
-            "holder": holder,
-            "holderType": "PERSON" if "*" in holder else "CORPORATION",
-        }
-        if "maxClaimKrw" in entry:
-            item["maxClaimKrw"] = entry["maxClaimKrw"]
-        lists[list_key].append(item)
-
-    fields = []
-    for key in SCALAR_KEYS:
-        value = extracted.get(key)
-        fields.append(
-            {
-                "key": key,
-                "value": value,
-                "source": "PDF_TEXT",
-                "status": "EXTRACTED" if value is not None else "EMPTY",
-            }
-        )
-    for key in LIST_KEYS:
-        fields.append(
-            {"key": key, "value": lists[key], "source": "PDF_TEXT", "status": "EXTRACTED"}
-        )
-    return fields
+    document = load_mock_result("contract_registry_document")
+    document["expiresAt"] = (datetime.now(UTC) + DOCUMENT_TTL).isoformat(timespec="seconds")
+    return document
 
 
 class AnalyzeRequest(CamelModel):
@@ -216,8 +144,8 @@ async def _run_analyze(
         # [확인] 화영의 analyze_risk ToolResult 형식이 아직 없다.
         #   M1은 카드 목업의 props를 output으로 쓴다
         report_output = load_mock_result("contract_risk_report_card")["props"]
-        # 사용자가 확인한 추출값. 실제로는 PUT /documents/{id}/fields로 고친 값이다(화영 #94 목업)
-        confirmed = load_registry_extract()["extracted"]
+        # 사용자가 확인한 추출값. 조회 API와 같은 목업이다. 실제로는 PUT으로 고친 값이다
+        confirmed = {"fields": _load_document()["fields"]}
 
         result_id = f"res_{ULID()}"
         report = {
