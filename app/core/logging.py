@@ -44,6 +44,9 @@ def setup_logging(level: str = "INFO") -> None:
                 "uvicorn.error": {"level": level, "handlers": ["console"], "propagate": False},
                 # 요청 로그는 RequestContextMiddleware가 request_id·소요 시간과 함께 남김
                 "uvicorn.access": {"level": "WARNING", "handlers": ["console"], "propagate": False},
+                # httpx는 INFO 로그에 요청 URL 전체를 남긴다. 공공데이터포털 serviceKey처럼
+                # 인증키를 URL에 넣는 외부 API가 있어 WARNING으로 올린다 (NFR-017)
+                "httpx": {"level": "WARNING"},
             },
         }
     )
