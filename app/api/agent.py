@@ -72,6 +72,12 @@ TASK_HANDLERS: dict[TaskName, tuple[str, Callable[[dict[str, Any]], dict[str, An
         "지원정책 자격을 확인했어요. 카드에서 조건별 결과를 확인해 보세요.",
     ),
 }
+# 완료·실패 보고 results[].tool에 넣는 저장 이름. Tool 함수 이름과 다르다
+# (공통 Tool 계약 7.3절, 테이블 정의서 analysis_results.tool)
+RESULT_TOOL_NAMES: dict[str, str] = {
+    "housing_recommend_regions": "recommend_regions",
+    "policy_judge_eligibility": "judge_eligibility",
+}
 UNSUPPORTED_TEXT = (
     "지금은 지역 추천과 지원정책 자격 확인을 도와드릴 수 있어요. "
     "등기부 분석은 위험분석 화면에서 등기부를 올리면 할 수 있어요."
@@ -127,7 +133,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
             results.append(
                 {
                     "resultId": component["resultId"],
-                    "tool": tool_name,
+                    "tool": RESULT_TOOL_NAMES[tool_name],
                     "input": {},
                     "output": tool_result,
                 }
