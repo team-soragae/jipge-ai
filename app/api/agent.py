@@ -173,6 +173,8 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
                     "retryable": True,
                     "partialText": None,
                     "components": components,
+                    # 이미 보낸 card의 결과. 없으면 card의 resultId가 null로 저장된다
+                    "results": results,
                     "trace": {},
                 },
             )
