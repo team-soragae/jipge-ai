@@ -99,7 +99,7 @@ jipge-ai/
 ├── app/
 │   ├── main.py               # FastAPI 진입점 (라우터·예외 핸들러·로깅·Request ID)
 │   ├── api/
-│   │   ├── router.py         # /api/v1 라우터 모음 (모든 도메인 라우터 등록 완료)
+│   │   ├── router.py         # /ai/v1 라우터 모음 (모든 도메인 라우터 등록 완료)
 │   │   ├── health.py         # GET /health
 │   │   └── agent.py          # Agent 대화 API (SSE 예정)          [에이전트]
 │   ├── core/                 # 설정, 로깅, 공통 예외, Request ID 미들웨어 [공통]
@@ -150,7 +150,7 @@ api ──▶ agent ──▶ tools(registry) ──▶ domains/* ──▶ core
 |---|---|
 | `schemas.py` | 입력·출력 Pydantic 모델 |
 | `service.py` | `async def 함수(req: 입력모델) -> 출력모델` 비즈니스 로직 |
-| `router.py` | 단독 실행 API (`/api/v1/housing/...`) |
+| `router.py` | 단독 실행 API (`/ai/v1/housing/...`) |
 | `tools.py` | `make_tool()`로 service 함수를 감싸 `TOOLS`에 추가 → Agent가 사용 |
 | `models.py` (선택) | DB 모델 (`jipge_ai` 스키마, 테이블 이름은 `<도메인>_` 접두사) |
 | `client.py` (선택) | 도메인 전용 외부 API Client |

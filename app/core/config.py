@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     db_password: SecretStr | None = None
     db_echo: bool = False  # True면 실행되는 SQL을 로그로 출력 (로컬 디버깅용)
 
+    # Valkey
+    valkey_host: str = "localhost"
+    valkey_port: int = 16379
+    valkey_password: SecretStr | None = None
+
     @property
     def database_url(self) -> URL:
         """SQLAlchemy async 접속 URL. 비밀번호는 문자열로 노출되지 않도록 URL 객체로 다룹니다."""
