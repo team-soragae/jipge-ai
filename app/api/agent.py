@@ -83,7 +83,7 @@ def _card_event(card: dict[str, Any]) -> dict[str, Any]:
     return {
         "componentId": f"cmp_{ULID()}",
         "type": card["type"],
-        # TODO: 결과 저장(analysis_results)을 붙이면 저장한 결과의 ID를 쓴다. 지금은 M1 임시값
+        # 이 ID로 완료 보고 results[]에 Tool 결과를 함께 보낸다. Spring이 이 ID로 저장한다
         "resultId": f"res_{ULID()}",
         "schemaVersion": card["schemaVersion"],
         "props": card["props"],
@@ -110,16 +110,28 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
     화면이 상세 조회·핀을 켤 수 있다, 인터페이스 명세 4.3). 실패하면 실패 보고 뒤 error를 보낸다.
     """
     components: list[dict[str, Any]] = []  # 이번 턴에 보낸 card. 완료·실패 보고에 넣는다
+    # card가 가리키는 Tool 결과. 같은 보고에 넣어야 Spring이 card의 resultId를 연결한다
+    # (backend TurnService resolveResultId: 없으면 null로 저장 → 상세 조회·핀 불가)
+    results: list[dict[str, Any]] = []
     try:
         task = classify_task(text)
         if task is None:
             answer = UNSUPPORTED_TEXT
         else:
             tool_name, build_card, answer = TASK_HANDLERS[task]
-            card = build_card(load_mock_result(tool_name))
-            component = _card_event(card)
+            tool_result = load_mock_result(tool_name)
+            component = _card_event(build_card(tool_result))
             await _publish(key, "card", component)
             components.append(component)
+            # M1 목업은 Tool 입력이 없다. input은 빈 dict로 보낸다
+            results.append(
+                {
+                    "resultId": component["resultId"],
+                    "tool": tool_name,
+                    "input": {},
+                    "output": tool_result,
+                }
+            )
         for piece in _split_tokens(answer):
             await asyncio.sleep(TOKEN_DELAY_SECONDS)
             await _publish(key, "token", {"text": piece})
@@ -127,7 +139,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
         report = {
             "assistantMessage": answer,
             "components": components,
-            "results": [],  # TODO: 결과 저장(analysis_results)을 붙이면 Tool 결과를 넣는다
+            "results": results,
             "supersedes": [],
             "baseStateVersion": turn["stateVersion"],
             "state": turn["state"],  # M1은 state를 바꾸지 않는다
