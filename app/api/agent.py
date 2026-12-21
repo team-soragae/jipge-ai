@@ -1,7 +1,8 @@
 """Agent 대화 API. (Part: 에이전트 / 담당: 소민)
 
 턴을 접수하고(POST), 턴 이벤트를 SSE로 보낸다(GET). 이벤트는 Valkey Streams를 거친다.
-M1은 키워드로 Task를 고르고 목업 Tool 결과로 카드를 보낸다. Spring 내부 API는 가짜, LLM은 아직 없다.
+M1은 키워드로 Task를 고르고 목업 Tool 결과로 카드를 보낸다. LLM은 아직 없다.
+Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 사용자 JWT는 세션 쿠키에서 꺼내 넘긴다.
 """
 
 import asyncio
@@ -10,7 +11,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -71,6 +72,12 @@ TASK_HANDLERS: dict[TaskName, tuple[str, Callable[[dict[str, Any]], dict[str, An
         "지원정책 자격을 확인했어요. 카드에서 조건별 결과를 확인해 보세요.",
     ),
 }
+# 완료·실패 보고 results[].tool에 넣는 저장 이름. Tool 함수 이름과 다르다
+# (공통 Tool 계약 7.3절, 테이블 정의서 analysis_results.tool)
+RESULT_TOOL_NAMES: dict[str, str] = {
+    "housing_recommend_regions": "recommend_regions",
+    "policy_judge_eligibility": "judge_eligibility",
+}
 UNSUPPORTED_TEXT = (
     "지금은 지역 추천과 지원정책 자격 확인을 도와드릴 수 있어요. "
     "등기부 분석은 위험분석 화면에서 등기부를 올리면 할 수 있어요."
@@ -82,7 +89,7 @@ def _card_event(card: dict[str, Any]) -> dict[str, Any]:
     return {
         "componentId": f"cmp_{ULID()}",
         "type": card["type"],
-        # TODO: 결과 저장(analysis_results)을 붙이면 저장한 결과의 ID를 쓴다. 지금은 M1 임시값
+        # 이 ID로 완료 보고 results[]에 Tool 결과를 함께 보낸다. Spring이 이 ID로 저장한다
         "resultId": f"res_{ULID()}",
         "schemaVersion": card["schemaVersion"],
         "props": card["props"],
@@ -109,16 +116,28 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
     화면이 상세 조회·핀을 켤 수 있다, 인터페이스 명세 4.3). 실패하면 실패 보고 뒤 error를 보낸다.
     """
     components: list[dict[str, Any]] = []  # 이번 턴에 보낸 card. 완료·실패 보고에 넣는다
+    # card가 가리키는 Tool 결과. 같은 보고에 넣어야 Spring이 card의 resultId를 연결한다
+    # (backend TurnService resolveResultId: 없으면 null로 저장 → 상세 조회·핀 불가)
+    results: list[dict[str, Any]] = []
     try:
         task = classify_task(text)
         if task is None:
             answer = UNSUPPORTED_TEXT
         else:
             tool_name, build_card, answer = TASK_HANDLERS[task]
-            card = build_card(load_mock_result(tool_name))
-            component = _card_event(card)
+            tool_result = load_mock_result(tool_name)
+            component = _card_event(build_card(tool_result))
             await _publish(key, "card", component)
             components.append(component)
+            # M1 목업은 Tool 입력이 없다. input은 빈 dict로 보낸다
+            results.append(
+                {
+                    "resultId": component["resultId"],
+                    "tool": RESULT_TOOL_NAMES[tool_name],
+                    "input": {},
+                    "output": tool_result,
+                }
+            )
         for piece in _split_tokens(answer):
             await asyncio.sleep(TOKEN_DELAY_SECONDS)
             await _publish(key, "token", {"text": piece})
@@ -126,7 +145,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
         report = {
             "assistantMessage": answer,
             "components": components,
-            "results": [],  # TODO: 결과 저장(analysis_results)을 붙이면 Tool 결과를 넣는다
+            "results": results,
             "supersedes": [],
             "baseStateVersion": turn["stateVersion"],
             "state": turn["state"],  # M1은 state를 바꾸지 않는다
@@ -145,17 +164,22 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
     except Exception:
         # 사용자 문장 원문은 로그에 남기지 않는다(common.md 6절)
         logger.exception("턴 실행 실패")
-        # TODO: 실패 보고 자체가 실패할 때 처리 (지금 가짜는 실패하지 않는다)
-        await spring.fail_turn(
-            turn["turnId"],
-            {
-                "code": "AI_FAILED",
-                "retryable": True,
-                "partialText": None,
-                "components": components,
-                "trace": {},
-            },
-        )
+        # 실패 보고가 실패해도 error 이벤트는 보낸다. 안 보내면 화면이 끝을 영영 못 받는다
+        try:
+            await spring.fail_turn(
+                turn["turnId"],
+                {
+                    "code": "AI_FAILED",
+                    "retryable": True,
+                    "partialText": None,
+                    "components": components,
+                    # 이미 보낸 card의 결과. 없으면 card의 resultId가 null로 저장된다
+                    "results": results,
+                    "trace": {},
+                },
+            )
+        except Exception:
+            logger.exception("턴 실패 보고 실패")
         # TODO: 결과 저장을 붙이면 partial을 실패 보고 결과로 정한다(인터페이스 명세 4.3)
         await _publish(
             key,
@@ -175,16 +199,22 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
     response_model=CreateTurnResponse,
 )
 async def create_turn(
-    conversation_id: str, body: CreateTurnRequest, background_tasks: BackgroundTasks
+    conversation_id: str,
+    body: CreateTurnRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
 ) -> CreateTurnResponse:
     """턴을 접수한다. Spring 턴 접수 → 첫 status → 202.
 
     나머지 이벤트(card → token 조각들 → done)는 응답 뒤에 _run_turn이 넣는다.
     status를 202 전에 넣어야 GET이 키 없음(404)을 받지 않는다. 첫 status 3초 이내(명세 4.2).
     """
+    # 세션 쿠키의 JWT를 Bearer로 넘긴다. 없으면 None → Spring이 401을 주고 그대로 화면에 간다
+    # jwt는 로그에 남기지 않는다(common.md 6절)
+    jwt = request.cookies.get(spring.get_spring_settings().session_cookie_name)
     # turnId는 Spring이 만든다(테이블 정의서 128행). input은 camelCase dict로 보낸다
     turn = await spring.accept_turn(
-        conversation_id, body.client_message_id, body.input.model_dump(by_alias=True)
+        conversation_id, body.client_message_id, body.input.model_dump(by_alias=True), jwt
     )
     turn_id = turn["turnId"]
     key = TURN_EVENTS_KEY.format(turn_id=turn_id)
