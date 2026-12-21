@@ -1,7 +1,8 @@
 """Agent 대화 API. (Part: 에이전트 / 담당: 소민)
 
 턴을 접수하고(POST), 턴 이벤트를 SSE로 보낸다(GET). 이벤트는 Valkey Streams를 거친다.
-M1은 키워드로 Task를 고르고 목업 Tool 결과로 카드를 보낸다. Spring 내부 API는 가짜, LLM은 아직 없다.
+M1은 키워드로 Task를 고르고 목업 Tool 결과로 카드를 보낸다. LLM은 아직 없다.
+Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 사용자 JWT는 세션 쿠키에서 꺼내 넘긴다.
 """
 
 import asyncio
@@ -10,7 +11,7 @@ import logging
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict
 from pydantic.alias_generators import to_camel
@@ -175,16 +176,22 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
     response_model=CreateTurnResponse,
 )
 async def create_turn(
-    conversation_id: str, body: CreateTurnRequest, background_tasks: BackgroundTasks
+    conversation_id: str,
+    body: CreateTurnRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
 ) -> CreateTurnResponse:
     """턴을 접수한다. Spring 턴 접수 → 첫 status → 202.
 
     나머지 이벤트(card → token 조각들 → done)는 응답 뒤에 _run_turn이 넣는다.
     status를 202 전에 넣어야 GET이 키 없음(404)을 받지 않는다. 첫 status 3초 이내(명세 4.2).
     """
+    # 세션 쿠키의 JWT를 Bearer로 넘긴다. 없으면 None → Spring이 401을 주고 그대로 화면에 간다
+    # jwt는 로그에 남기지 않는다(common.md 6절)
+    jwt = request.cookies.get(spring.get_spring_settings().session_cookie_name)
     # turnId는 Spring이 만든다(테이블 정의서 128행). input은 camelCase dict로 보낸다
     turn = await spring.accept_turn(
-        conversation_id, body.client_message_id, body.input.model_dump(by_alias=True)
+        conversation_id, body.client_message_id, body.input.model_dump(by_alias=True), jwt
     )
     turn_id = turn["turnId"]
     key = TURN_EVENTS_KEY.format(turn_id=turn_id)
