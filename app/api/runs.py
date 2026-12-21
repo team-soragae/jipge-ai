@@ -9,17 +9,20 @@ POST로 실행을 접수하고(202), 실행 이벤트(status → done {resultId}
   화면은 resultId로 Spring에서 결과를 조회해 카드를 그린다.
 - Spring 턴 접수 같은 "실행 접수" 내부 API가 없어서 runId는 FastAPI가 만든다.
 
-M1 진행: POST 접수까지. GET 이벤트 읽기와 가짜 runs/complete → done은 다음 단계에서 붙인다.
+M1 진행: POST 접수와 GET 이벤트 읽기까지. 가짜 runs/complete → done은 다음 단계에서 붙인다.
 """
 
+from collections.abc import AsyncIterator
 from typing import Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Depends, Header
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from ulid import ULID
 
 from app.api.agent import CamelModel
-from app.api.streams import EVENTS_TTL_SECONDS, publish_event
+from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
 from app.clients.valkey import get_valkey
+from app.core.exceptions import NotFoundError
 
 router = APIRouter(tags=["runs"])
 
@@ -76,3 +79,25 @@ async def create_run(
     #   목업 결과 → 가짜 Spring runs/complete → done {resultId}
 
     return CreateRunResponse(run_id=run_id, events_url=f"/ai/v1/runs/{run_id}/events")
+
+
+async def require_run_access(run_id: str) -> str:
+    """실행 이벤트 Stream이 있는지 확인하고 키를 돌려준다. 없으면 404.
+
+    SSE 응답이 시작되면 상태 코드를 바꿀 수 없어서, 엔드포인트와 따로 두고 시작 전에 404를 낸다.
+    """
+    # TODO: 인증을 붙이면 본인 실행인지도 여기서 확인한다
+    key = RUN_EVENTS_KEY.format(run_id=run_id)
+    if not await get_valkey().exists(key):
+        raise NotFoundError("실행을 찾을 수 없습니다")
+    return key
+
+
+@router.get("/runs/{run_id}/events", response_class=EventSourceResponse)
+async def stream_run_events(
+    key: str = Depends(require_run_access),
+    last_event_id: str | None = Header(default=None),
+) -> AsyncIterator[ServerSentEvent]:
+    """실행 이벤트를 SSE로 보낸다. 재연결이면 Last-Event-ID 다음 이벤트부터 보낸다."""
+    async for event in read_events(key, last_event_id):
+        yield event
