@@ -19,6 +19,7 @@ class ContractSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_prefix="CONTRACT_", extra="ignore")
 
     addr_api_key: SecretStr | None = None  # 도로명주소 API(juso.go.kr) 승인키
+    data_go_kr_api_key: SecretStr | None = None  # 공공데이터포털 인증키. 건축물대장(건축HUB) API
 
 
 @lru_cache  # 환경 설정 객체를 반복해서 생성하지 않도록 함수의 실행 결과를 캐싱
