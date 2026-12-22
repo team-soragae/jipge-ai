@@ -1,22 +1,24 @@
-# `housing_recommend_regions` Tool 입출력 명세 초안
+# `housing_recommend_regions` Tool 입출력 명세 v0.2
 
-> 기존 혜빈 명세를 공통 계약에 맞춰 옮긴 제안이다. 혜빈은 실제 알고리즘과 다르면 Tool 이름·입출력·분리 방식을 수정할 수 있다.
+> v0.1은 소민이 기존 혜빈 명세를 공통 계약에 맞춰 옮긴 초안이다. v0.2는 혜빈이 지역추천 설계서 v1.0에서 정한 면적 입력·통근 계산·전세·월세 비교·완화 제안·카드 문구를 반영했다.
+>
+> 후보 필터, 통근 시간, 점수·가중치, 전세·월세 추천, 완화 제안의 규칙과 이유는 jipge-docs [지역추천 설계서 v1.0](https://github.com/team-soragae/jipge-docs/blob/main/design/집게-지역추천-설계서-v1.0.md)에 있다. 이 문서는 Tool이 주고받는 형식만 정한다.
 
 ## 1. 기본 정보와 책임
 
 | 항목 | 내용 |
 | --- | --- |
 | 담당자 | 혜빈 |
-| 상태 | 초안 |
+| 상태 | 초안 v0.2 (지역추천 설계서 v1.0 반영) |
 | 관련 Agent Task | `RECOMMEND_REGIONS` |
 | 관련 REQ·NFR·D | REQ-024~031, D-10·12·25~29·33, NFR-018·035 |
 | 회원 전용 | 아니요 |
 | 읽기 전용 | 예 |
 | 함수 | `async def housing_recommend_regions(req: HousingRecommendRequest) -> ToolResult[HousingRecommendData]` |
 
-하는 일: 서울 법정동 후보 필터·순위·시세·통근·전월세 비교·완화 제안.
+하는 일: 서울 법정동 후보 필터·통근 시간·순위·대표 시세·전세·월세 추천·결과 없음 완화 제안.
 
-하지 않는 일: 공고 검색, 정책 판정, 대출 계산, 사용자 데이터 저장, 답변 문장 생성.
+하지 않는 일: 공고 검색, 정책 판정, 대출 계산, 관리비 반영, 사용자 데이터 저장, 답변 문장 생성.
 
 ## 2. 호출 조건
 
@@ -26,7 +28,7 @@
 | 필수 state | 직장 주소, 최대 통근, 보증금 상한, 거래유형, 월세 선택 시 월세 상한 |
 | 권한 검증 | 비회원 사용 가능, 사용량 제한은 Runtime |
 | 사용자 ID | 사용하지 않음 |
-| 의존 데이터 | 시세·생활지표·금리·통근 API |
+| 의존 데이터 | `region_dongs`(동·생활 점수), `market_price_stats`(시세), `base_rates`(정기예금 금리), 지하철 역·소요시간 데이터, 통근 캐시(Valkey). 통근 계산에 외부 길찾기 API는 쓰지 않는다 |
 
 ## 3. Task 인자
 
@@ -44,26 +46,38 @@
 | `max_commute_minutes` | `int` | 예 | 아니요 | - | 10~120 | 분 | SESSION_STATE | 최대 통근 |
 | `max_deposit_krw` | `int` | 예 | 아니요 | - | 0 이상 | 원 | SESSION_STATE | 보증금 상한 |
 | `max_monthly_rent_krw` | `int` | 조건부 | 예 | `null` | 0 이상 | 원 | SESSION_STATE | 월세 선택 시 필수, 관리비 제외 |
-| `rent_types` | `list[RentType]` | 예 | 아니요 | - | `JEONSE`, `MONTHLY` | - | SESSION_STATE | 1개 이상 |
-| `priorities` | `list[HousingPriority]` | 아니요 | 아니요 | 도메인 기본값 | 5종 중 최대 3개 | - | `[LLM_ARGUMENT, SESSION_STATE]` | 순서가 우선순위 |
-| `building_types` | `list[BuildingType]` | 아니요 | 아니요 | 전체 | 4종 | - | SESSION_STATE | 주택 유형 |
-| `area_band` | `AreaBand` | 아니요 | 아니요 | 40㎡ 이하 | `[담당자 확인 필요]` | ㎡ | SESSION_STATE | 전용면적 구간 |
+| `rent_types` | `list[RentType]` | 예 | 아니요 | - | `JEONSE`, `MONTHLY` | - | SESSION_STATE | 1개 이상. `[담당자 확인 필요]` 상태 설계서 3.1의 `conditions`에 거래 유형 경로가 아직 없다(소민) |
+| `priorities` | `list[HousingPriority]` | 아니요 | 아니요 | `[COMMUTE, COST]` | 5종 중 최대 3개 | - | `[LLM_ARGUMENT, SESSION_STATE]` | 순서가 우선순위 |
+| `building_types` | `list[BuildingType]` | 아니요 | 아니요 | 4종 전체 | `APT`, `ROW_HOUSE`, `OFFICETEL`, `DETACHED` | - | SESSION_STATE | 주택 유형 |
+| `area_bands` | `list[AreaBand]` | 아니요 | 아니요 | `[UNDER_20, A20_40]` | `UNDER_20`, `A20_40`, `A40_60`, `OVER_60` | ㎡ | SESSION_STATE | 전용면적 구간, 여러 개 선택 가능 (`conditions.housing.areaBands`) |
 | `ranking_method` | `RankingMethod` | 예 | 아니요 | - | `WEIGHTED`, `RERANKED` | - | SERVER_CONTEXT | 실험·채택 설정 |
 | `execution_context` | 공통 모델 | 예 | 아니요 | - | 공통 계약 | - | SERVER_CONTEXT | 기준일·데이터 버전 |
 
-관리비는 입력 state에 있어도 추천 필터에는 사용하지 않는다.
+- 면적 구간: `UNDER_20` 20㎡ 이하, `A20_40` 20~40㎡, `A40_60` 40~60㎡, `OVER_60` 60㎡ 초과 (설계서 4.1·4.2).
+- 관리비는 입력 state에 있어도 추천 필터에는 사용하지 않는다.
 
 ## 5. 처리 규칙과 버전
 
-1. 주소를 좌표로 변환한다.
-2. 예산·유형·면적으로 법정동 후보를 필터링한다.
-3. 상위 후보의 통근 시간을 계산하고 캐시한다.
-4. 통근·안전·편의시설·공원·비용 점수를 계산한다.
-5. 규칙 기반 또는 실험 설정에 따른 재정렬을 적용한다.
-6. 상위 5개와 전세·월세 비교를 만든다.
-7. 결과가 없으면 완화 제안을 최대 3개 계산한다.
+1. 직장 주소를 좌표로 변환한다.
+2. 최근 2년 신규 전월세 거래가 0건인 동(`region_dongs.is_active = false`)을 뺀다 (설계서 3).
+3. 예산 필터: 고른 주택 유형 × 면적 구간 × 거래 유형 조합 중 **하나라도** 시세 중앙값이 상한 이하면 통과한다. 월세는 보증금·월세 둘 다 상한 이하여야 한다 (설계서 5.1).
+4. 통근 시간을 계산하고 최대 통근을 넘는 동을 뺀다. 서울 법정동 467개 전부 같은 방식(지하철 + 걷기, 이후 버스 추가)으로 계산하고, 필터·점수·카드에 같은 값 하나를 쓴다 (설계서 4.4).
+5. 통근·비용·안전·편의시설·공원을 후보 안 백분위(0~100)로 바꾼다. 비용은 월 환산 주거비(월세 + 보증금 × 정기예금 금리 ÷ 12)다 (설계서 5.2).
+6. 가중합으로 순위를 매긴다. 가중치는 순위합(3개 50/33/17, 2개 67/33, 1개 100), 고르지 않은 요소는 0이다. 동점은 1순위 → 2순위 → 3순위 요소 점수 → 법정동 코드 순 (설계서 5.3·5.4). 실험 설정이 `RERANKED`면 LLM이 순서만 바꾼다.
+7. 상위 5개에 대표 시세, 전세·월세 추천, 강점을 붙인다 (설계서 5.5·6).
+8. 후보가 0개면 완화 제안을 최대 3개 계산한다 (설계서 5.6).
+
+통근 캐시: Valkey에 (동 중심점, 직장 좌표 500m 격자) 키로 30일 보관한다 (설계서 4.4).
 
 우선순위·주택유형·면적 기본값은 결과에 영향을 주므로 `assumptions`에 실제 적용값과 reason code를 기록한다.
+
+| 기본값 | reason code |
+| --- | --- |
+| 우선순위 `[COMMUTE, COST]` | `HOUSING_DEFAULT_PRIORITIES` |
+| 면적 `[UNDER_20, A20_40]` | `HOUSING_DEFAULT_AREA_BANDS` |
+| 주택 유형 4종 전체 | `HOUSING_DEFAULT_BUILDING_TYPES` |
+
+M1 목업(`app/tools/mocks/housing_recommend_regions.json`)의 기본 우선순위(통근·비용·공원)는 실제 Tool을 붙일 때 위 값으로 바꾼다.
 
 - `rule_version`: 가중치·전월세 비교 규칙 버전
 - `data_version`: 시세·지표 snapshot 버전
@@ -74,13 +88,71 @@
 | `data` 필드 | 타입 | 필수 | 단위·enum | 설명 |
 | --- | --- | --- | --- | --- |
 | `method` | `RankingMethod` | 예 | `WEIGHTED/RERANKED` | 실제 적용 방식 |
-| `candidate_count` | `int` | 예 | 개 | 필터 통과 수 |
+| `candidate_count` | `int` | 예 | 개 | 예산·통근 필터 통과 수 |
 | `applied_weights` | `dict[HousingPriority, Decimal]` | 예 | ratio | 실제 가중치 |
 | `missing_factors` | `list[HousingPriority]` | 예 | enum | 데이터 부족 요소 |
 | `regions` | `list[RegionRecommendation]` | 예 | 최대 5개 | 순위순 추천 |
-| `relax_suggestions` | `list[RelaxSuggestion]` | 예 | 최대 3개 | 결과 없음 시 제안 |
+| `relax_suggestions` | `list[RelaxSuggestion]` | 예 | 최대 3개 | 결과 없음일 때만. 그 밖에는 `[]` |
 
-`RegionRecommendation`은 `rank`, `bjd_code`, `sigungu_code`, 표시명, 내부 점수, `commute_minutes`, 거래유형별 시세, 시세 기준·표본 수·추정 범위, `type_advice`, 키워드·reason code를 포함한다.
+### 6.1 `RegionRecommendation`
+
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| `rank` | `int` | 1~5 |
+| `bjd_code` | `str` | 법정동 코드 10자리 |
+| `sigungu_code` | `str` | 구 코드 5자리. 공고 연결에 쓴다 |
+| `sigungu_name`, `dong_name` | `str` | 표시명 |
+| `commute_minutes` | `int` | 예상 통근 시간(분) |
+| `market_prices` | `list[MarketPrice]` | 거래 유형마다 대표 조합 1개. 거래 유형을 하나만 골랐으면 그 유형만 |
+| `type_advice` | `TypeAdvice` | 전세·월세 추천 |
+| `strength_factors` | `list[HousingPriority]` | 사용자가 고른 요소 중 후보 안 백분위 50 이상, 높은 순 최대 2개 (설계서 5.5) |
+
+`[담당자 확인 필요]` 내부 점수(총점·요소별 백분위)를 ToolResult에 남길지는 알고리즘 구현(ai #41)에서 정한다. 남겨도 카드·LLM에는 넣지 않는다.
+
+`MarketPrice`: 대표 조합은 동 시세 우선 → 거래 수 많은 것 → 더 싼 것 순으로 고른다 (설계서 5.5). 전세·월세를 둘 다 골랐고 같은 유형·면적 조합이 둘 다 예산을 통과하면 그 조합을 쓴다 (설계서 6).
+
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| `rent_type` | `RentType` | `JEONSE`, `MONTHLY` |
+| `building_type` | `BuildingType` | 대표 조합의 주택 유형 |
+| `area_band` | `AreaBand` | 대표 조합의 면적 구간 |
+| `deposit_krw` | `int` | 보증금 중앙값(원) |
+| `monthly_rent_krw` | `int \| null` | 월세 중앙값(원). 전세면 `null` |
+| `price_basis` | enum | `DONG`(동 거래 5건 이상), `GU`(구 추정) |
+| `sample_count` | `int` | 계산에 쓴 거래 수 |
+| `estimate_range` | `EstimateRange \| null` | `GU`일 때만 보증금·월세 25~75 백분위 |
+
+`TypeAdvice`:
+
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| `recommended_type` | `RentType \| null` | 비슷함·비교할 수 없음이면 `null` |
+| `reason_code` | `str \| null` | 9절. 거래 유형을 하나만 골랐으면 `null` |
+| `conversion_rate` | `Decimal \| null` | 전환율(%). 비교했을 때만 |
+| `base_rate` | `Decimal \| null` | 비교에 쓴 정기예금 금리(%) |
+| `base_month` | `str \| null` | 금리 기준 월 `YYYY-MM` (REQ-025) |
+
+전세·월세 비교: 전환율(%) = 월세 × 12 ÷ (전세 보증금 − 월세 보증금) × 100. 한국은행 예금은행 정기예금(신규취급액) 금리의 `base_rates` 최신 월 값과 비교해 +0.5%p 초과면 전세 유리, −0.5%p 미만이면 월세 유리, ±0.5%p 이내(경계 포함)면 비슷함이다. 같은 유형·면적 조합이 없거나 월세 보증금이 전세 보증금 이상이면 계산하지 않는다 (설계서 6).
+
+### 6.2 `RelaxSuggestion`
+
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| `path` | `str` | 바꿀 state 경로 (아래 표) |
+| `value` | JSON 값 | 바꿀 값. 제안 버튼이 `conditions.update`로 그대로 보낸다 |
+| `region_count` | `int` | 이 값으로 바꾸면 추천되는 동 수 (1 이상) |
+
+| 조건 | `path` | 한 단계 | 최대 |
+| --- | --- | --- | --- |
+| 최대 통근 | `conditions.commute.maxMinutes` | +10분 | 120분 |
+| 면적 | `conditions.housing.areaBands` | 바로 옆 구간 1개 추가 | 1단계 |
+| 주택 유형 | `conditions.housing.buildingTypes` | 고르지 않은 유형 모두 추가 | 1단계 |
+| 월세 상한 | `conditions.budget.monthlyRentMaxKrw` | +5만원 | 원래 상한의 +50% |
+| 보증금 상한 | `conditions.budget.depositMaxKrw` | +1,000만원 | 원래 상한의 +50% |
+
+- 한 번에 조건 하나만 바꾸고, 처음으로 1곳 이상 나오는 값에서 멈춘다. 최대까지 가도 0곳이면 그 조건은 제안하지 않는다.
+- 통근 → 면적 → 주택 유형 → 월세 → 보증금 순으로 최대 3개. 거래 유형은 바꾸지 않는다.
+- 목록·금액 값은 state 형식 그대로 보낸다(면적·유형은 추가한 뒤의 전체 목록, 금액은 원).
 
 ## 7. Card DTO
 
@@ -88,15 +160,40 @@
 | --- | --- |
 | 카드 type | `RegionRecommendationCard`. 결과 없음일 때 조건 완화 제안도 같은 카드의 `props`에 넣는다(제안 버튼은 `conditions.update`로 제출) |
 | schema version | `1` (초안) |
-| 제외 | 내부 total/factor score, 검색 score |
+| 제외 | 내부 total/factor score, 검색 score, 가중치 상세 |
 | 마스킹 | 사용자 주소 원문은 카드에 포함하지 않음 |
-| fallbackText | `[담당자 확인 필요]` 카드 한두 문장 요약 템플릿(500자 이내, LLM 미사용) |
+| fallbackText | 아래 템플릿(500자 이내, LLM 미사용) |
 
 ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이 매핑한다.
 
+`fallbackText` 템플릿:
+
+| 경우 | 템플릿 |
+| --- | --- |
+| 결과 있음 | `추천 동네 {n}곳: 1. {구} {동}(예상 통근 {분}분[, 강점 {강점 라벨}][, {전월세 라벨}]) / 2. …` (최대 5개) |
+| 결과 없음, 제안 있음 | `조건에 맞는 동네가 없어요. 바꿔 볼 조건: {조건 라벨} {새 값}이면 {n}곳 / …` |
+| 결과 없음, 제안 없음 | `조건에 맞는 동네를 찾지 못했어요. 예산이나 통근 조건을 바꿔 다시 찾아 주세요.` |
+
+- `[ ]` 부분은 값이 없으면 뺀다. 강점이 없으면 강점을, 거래 유형을 하나만 골랐거나 `NOT_COMPARABLE`이면 전월세 라벨을 뺀다.
+- 강점 라벨: `COMMUTE` 통근, `COST` 비용, `SAFETY` 안전, `CONVENIENCE` 편의시설, `PARK` 공원. 2개면 `·`로 잇는다.
+- 전월세 라벨: `MARKET_JEONSE` 전세 유리, `MARKET_MONTHLY` 월세 유리, `SIMILAR` 전월세 비슷, `ONLY_JEONSE_FITS` 전세만 예산 내, `ONLY_MONTHLY_FITS` 월세만 예산 내.
+- 조건 라벨과 새 값: `최대 통근 50분`, `면적 40~60㎡ 추가`, `주택 유형 아파트·오피스텔 추가`, `월세 상한 55만원`, `보증금 상한 1억 1,000만원`.
+- 사용자 주소와 예산 원값은 넣지 않는다(공통 계약 7.1).
+- `[담당자 확인 필요]` 카드의 통근 시간을 "예상"으로 표시할지 범위로 표시할지(소민·용현, 설계서 4.4 ②). 범위로 정하면 템플릿의 `예상 통근 {분}분`도 같이 바꾼다.
+
+예시:
+
+```text
+추천 동네 2곳: 1. 동대문구 청량리동(예상 통근 31분, 강점 통근·비용, 월세 유리) / 2. 동대문구 이문동(예상 통근 38분, 강점 비용·공원, 월세만 예산 내)
+```
+
+```text
+조건에 맞는 동네가 없어요. 바꿔 볼 조건: 최대 통근 50분이면 3곳 / 면적 40~60㎡ 추가하면 2곳
+```
+
 ## 8. LLM Summary
 
-전달: 동 이름, 순위, 통근, 시세, 관리비 미포함 표시, 전월세 조언, 추천 reason code, 완화 제안.
+전달: 동 이름, 순위, 예상 통근, 대표 시세와 시세 기준(동·구 추정), 관리비 미포함 표시, 전세·월세 추천과 금리 기준 월, 강점, 완화 제안.
 
 제외: 내부 점수, 가중치 상세, 사용자 직장 상세 주소, 캐시 키, 외부 API 원문.
 
@@ -109,7 +206,16 @@ ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이
 | `conditions.budget.depositMaxKrw` | 항상 | `HOUSING_DEPOSIT_REQUIRED` |
 | `conditions.budget.monthlyRentMaxKrw` | 월세 선택 | `HOUSING_MONTHLY_RENT_REQUIRED` |
 
-전월세 reason code: `ONLY_JEONSE_FITS`, `ONLY_MONTHLY_FITS`, `MARKET_JEONSE`, `MARKET_MONTHLY`, `SIMILAR`.
+전월세 reason code (설계서 6):
+
+| 코드 | 뜻 |
+| --- | --- |
+| `ONLY_JEONSE_FITS` | 전세만 예산에 맞음 |
+| `ONLY_MONTHLY_FITS` | 월세만 예산에 맞음 |
+| `MARKET_JEONSE` | 비교 결과 전세 유리 (+0.5%p 초과) |
+| `MARKET_MONTHLY` | 비교 결과 월세 유리 (−0.5%p 미만) |
+| `SIMILAR` | ±0.5%p 이내, 경계 포함 |
+| `NOT_COMPARABLE` | 같은 유형·면적 조합이 없거나 계산할 수 없음 |
 
 ## 10. 오류와 실행 정책
 
@@ -118,10 +224,10 @@ ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이
 | INPUT | `HOUSING_ADDRESS_NOT_FOUND` | 아니요 | 주소 해석 실패 |
 | INPUT | `HOUSING_ADDRESS_OUT_OF_RANGE` | 아니요 | 지원 범위 밖 |
 | INPUT | `HOUSING_INVALID_CONDITION` | 아니요 | 범위·조합 오류 |
-| TRANSIENT | `EXTERNAL_API_ERROR` | 예, 1회 | 통근·외부 데이터 실패 |
+| TRANSIENT | `EXTERNAL_API_ERROR` | 예, 1회 | 주소 좌표 변환 실패 |
 | TRANSIENT | `TIMEOUT` | 예, 1회 | 제한 시간 초과 |
 
-Tool은 읽기 전용이며 같은 입력·버전 재호출에 안전해야 한다.
+통근 시간은 저장된 데이터로 직접 계산하므로 외부 API 오류가 나지 않는다. Tool은 읽기 전용이며 같은 입력·버전 재호출에 안전해야 한다.
 
 ## 11. 개인정보와 로그
 
@@ -149,11 +255,40 @@ Tool은 읽기 전용이며 같은 입력·버전 재호출에 안전해야 한�
 }
 ```
 
+결과 없음 예시:
+
+```json
+{
+  "status": "NO_RESULT",
+  "data": {
+    "method": "WEIGHTED",
+    "candidate_count": 0,
+    "regions": [],
+    "relax_suggestions": [
+      {"path": "conditions.commute.maxMinutes", "value": 50, "region_count": 3},
+      {"path": "conditions.housing.areaBands", "value": ["UNDER_20", "A20_40", "A40_60"], "region_count": 2}
+    ]
+  }
+}
+```
+
 - [ ] 원 단위 변환과 경계값
-- [ ] 선호 조건 5종만 사용
+- [ ] 선호 조건 5종만 사용, 기본값 `[COMMUTE, COST]`
 - [ ] 관리비 필터 제외
-- [ ] DONG/GU 추정과 표본 수
-- [ ] 전월세 ±0.5%p 경계
+- [ ] 거래 0건 동 제외
+- [ ] 조합 중 하나라도 통과하면 동 통과, 월세는 보증금·월세 둘 다
+- [ ] DONG/GU 추정과 표본 수, 대표 조합 선택 순서
+- [ ] 전월세 ±0.5%p 경계와 `NOT_COMPARABLE`
+- [ ] 동점 처리로 같은 입력에 같은 순위
 - [ ] LLM 재정렬이 후보·수치를 변경하지 않음
-- [ ] `NO_RESULT`와 완화 제안
-- [ ] `[담당자 확인 필요]` 면적 코드·금리·통근 캐시·평가 지표
+- [ ] `NO_RESULT`와 완화 제안 순서·멈추는 값
+- [ ] `fallbackText` 500자 이내, 주소·예산 원값 없음
+- [ ] `[담당자 확인 필요]` 정렬 비교 평가 지표(평가 데이터셋 작업, 설계서 8)
+- [ ] `[담당자 확인 필요]` 알고리즘 구현(ai #41·#42) 중 바뀌는 출력 필드 세부
+
+## 13. 변경 이력
+
+| 변경일 | 버전 | 변경 내용 | 작성자 / 승인자 |
+| --- | --- | --- | --- |
+| 2026-12-17 | v0.1 | 기존 혜빈 명세를 공통 계약에 맞춰 옮긴 초안 | 소민 / - |
+| 2026-12-22 | v0.2 | 지역추천 설계서 v1.0 반영: 면적 목록 `area_bands`, 통근 직접 계산·캐시, 거래 0건 동 제외, 기본 우선순위, 출력 모델(`MarketPrice`·`TypeAdvice`·`RelaxSuggestion`), `NOT_COMPARABLE`, `fallbackText` 템플릿 | 혜빈 / - |
