@@ -89,3 +89,15 @@ async def complete_turn(turn_id: str, report: dict[str, Any]) -> dict[str, Any]:
 async def fail_turn(turn_id: str, report: dict[str, Any]) -> None:
     """POST /internal/v1/turns/{turnId}/fail → 200 (본문 없음)."""
     await _post(f"/internal/v1/turns/{turn_id}/fail", report)
+
+
+async def complete_run(report: dict[str, Any]) -> dict[str, Any]:
+    """POST /internal/v1/runs/complete → 201 {resultIds}.
+
+    report 키: subject, results, riskAnalysis?, conversationId?, components?
+    - subject = {"type": "MEMBER", "id": 회원 ID 문자열}. GUEST는 backend #12 전까지 422다.
+    - Spring은 M1에서 subject를 그대로 믿는다(실행 토큰 검사는 backend #10).
+    - components는 Spring이 저장하지 않는다(backend RunService 주석). 탭 실행은 안 보내도 된다.
+    """
+    # TODO: 명세의 5초·3번 재시도. 외부 API 공통 클라이언트 작업 때 complete_turn과 같이 정한다
+    return await _post("/internal/v1/runs/complete", report)

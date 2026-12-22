@@ -1,0 +1,60 @@
+{
+  "status": "REVIEW",
+  "fields": [
+    { "key": "issuedDate", "value": "2026-12-15", "source": "PDF_TEXT", "status": "EXTRACTED" },
+    { "key": "uniqueNo", "value": null, "source": "OCR", "status": "EMPTY" },
+    {
+      "key": "address",
+      "value": "서울 마포구 월드컵로 999, ○○아파트 101동 1203호",
+      "source": "PDF_TEXT",
+      "status": "EXTRACTED"
+    },
+    { "key": "buildingUse", "value": "아파트", "source": "PDF_TEXT", "status": "EXTRACTED" },
+    { "key": "exclusiveArea", "value": 59.9, "source": "PDF_TEXT", "status": "EXTRACTED" },
+    {
+      "key": "owners",
+      "value": [
+        { "rankNo": "2", "registeredAt": "2019-05-20", "holder": "김*수", "holderType": "PERSON" }
+      ],
+      "source": "PDF_TEXT",
+      "status": "EXTRACTED"
+    },
+    { "key": "provisionalSeizures", "value": [], "source": "PDF_TEXT", "status": "EXTRACTED" },
+    { "key": "seizures", "value": [], "source": "PDF_TEXT", "status": "EXTRACTED" },
+    { "key": "auctions", "value": [], "source": "PDF_TEXT", "status": "EXTRACTED" },
+    {
+      "key": "trusts",
+      "value": [
+        {
+          "rankNo": "3",
+          "registeredAt": "2023-06-12",
+          "holder": "○○신탁",
+          "holderType": "CORPORATION"
+        }
+      ],
+      "source": "PDF_TEXT",
+      "status": "EXTRACTED"
+    },
+    { "key": "provisionalRegistrations", "value": [], "source": "PDF_TEXT", "status": "EXTRACTED" },
+    {
+      "key": "mortgages",
+      "value": [
+        {
+          "rankNo": "1",
+          "registeredAt": "2021-03-02",
+          "holder": "○○은행",
+          "holderType": "CORPORATION",
+          "maxClaimKrw": 240000000
+        }
+      ],
+      "source": "PDF_TEXT",
+      "status": "EXTRACTED"
+    },
+    { "key": "jeonseRights", "value": [], "source": "PDF_TEXT", "status": "EXTRACTED" },
+    { "key": "leaseRegistrations", "value": [], "source": "PDF_TEXT", "status": "EXTRACTED" }
+  ],
+  "warnings": [],
+  "missingRequired": [],
+  "issuedDateWarning": false,
+  "expiresAt": null
+}

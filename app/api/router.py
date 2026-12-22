@@ -6,13 +6,15 @@
 
 from fastapi import APIRouter
 
-from app.api import agent
+from app.api import agent, documents, runs
 from app.domains.contract.router import router as contract_router
 from app.domains.housing.router import router as housing_router
 from app.domains.policy.router import router as policy_router
 
 api_router = APIRouter(prefix="/ai/v1")
 api_router.include_router(agent.router)
+api_router.include_router(runs.router)
+api_router.include_router(documents.router)
 api_router.include_router(housing_router)
 api_router.include_router(policy_router)
 api_router.include_router(contract_router)
