@@ -221,7 +221,7 @@ Tool 명세를 `확정`으로 바꾸는 기준은 다음 세 가지다.
 
 | ID | 결정 | 담당 | 영향 문서 | 차단 여부 |
 | --- | --- | --- | --- | --- |
-| AI-DOC-01 | 지역추천 면적 코드·금리·통근 캐시·평가 지표 | 혜빈 | housing domain/tool | 구현 전 필요 |
+| AI-DOC-01 | 지역추천 면적 코드·금리·통근 캐시 → 지역추천 설계서 v1.0대로 정함(면적 4구간 목록, 정기예금 금리, 500m 격자·30일). 평가 지표만 남음(평가 데이터셋 작업) | 혜빈 | housing domain/tool | 평가 지표만 P1 비교 전 필요 |
 | AI-DOC-02 | P0 정책 ID·입력·reason code·근거·중복 수혜 순서 | 용현 | policy domain/tools | 구현 전 필요 |
 | AI-DOC-03 | 보고서 질문 상세 필드·마스킹 범위, 일반 법령 질문 지원 여부 | 화영 | contract domain/tools | 구현 전 필요 |
 | AI-DOC-04 | 보고서 조회용 내부 API `GET /internal/v1/results/{resultId}?memberId=` 추가 | 현식·소민 | contract_get_report | 구현 전 필요 |
