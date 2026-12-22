@@ -56,10 +56,10 @@ class UploadResponse(CamelModel):
     expires_at: str
 
 
-def _require_member(request: Request) -> dict[str, str]:
-    """회원만 쓴다(설계서 2절). 쿠키의 JWT로 subject를 만든다. 없으면 401."""
-    jwt = request.cookies.get(spring.get_spring_settings().session_cookie_name)
-    return subject_from_jwt(jwt)
+async def _require_member(request: Request) -> dict[str, str]:
+    """회원만 쓴다(설계서 2절). 쿠키의 세션 JWT를 검증해 subject를 만든다. 없거나 무효면 401."""
+    token = request.cookies.get(spring.get_spring_settings().session_cookie_name)
+    return await subject_from_jwt(token)
 
 
 @router.post("/documents", status_code=202, response_model=UploadResponse)
@@ -71,7 +71,7 @@ async def upload_document(
     deposit: int = Form(...),
 ) -> UploadResponse:
     """등기부 업로드 + 추출 시작 (M1 목업). 파일 형식·크기만 보고 내용은 읽지 않는다."""
-    _require_member(request)
+    await _require_member(request)
     try:
         # 확인은 Stream보다 먼저 한다. 실패하면 run:* 키가 생기지 않는다
         if file.content_type not in ALLOWED_CONTENT_TYPES:
@@ -102,7 +102,7 @@ async def _finish_extract(key: str) -> None:
 async def get_document(document_id: str, request: Request) -> dict[str, Any]:
     """추출값 조회 (M1 목업). 응답 모양은 API 명세 135행, fields[]는 설계서 4.1·4.2절."""
     # TODO(화영): documentId가 있는지·본인 것인지·만료(410 DOCUMENT_EXPIRED) 확인
-    _require_member(request)
+    await _require_member(request)
     return _load_document()
 
 
@@ -215,7 +215,7 @@ async def analyze_document(
     # TODO(M1 목업): 아래는 문서 저장소(화영)가 생기면 붙인다
     #   - documentId가 있는지, 본인 것인지 확인 (지금은 아무 id나 받는다)
     #   - 필수 항목(발급일·주소·소유자) 검사 → 422 REQUIRED_FIELDS_MISSING (명세 137행, REQ-042)
-    subject = _require_member(request)  # Stream보다 먼저. 401이면 run:* 키가 생기지 않는다
+    subject = await _require_member(request)  # Stream보다 먼저. 401이면 run:* 키가 생기지 않는다
 
     run_id, key = await start_run("등기부를 분석하고 있어요")
     background_tasks.add_task(_run_analyze, key, document_id, body, subject)
