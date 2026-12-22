@@ -3,8 +3,6 @@
 주소는 실제 주소가 아닌 테스트용 값이다.
 """
 
-from urllib.parse import parse_qs
-
 import httpx
 import pytest
 from pydantic import SecretStr
@@ -12,8 +10,10 @@ from pydantic import SecretStr
 from app.domains.contract.building import address_api
 from app.domains.contract.building.address_api import (
     AddressAPIError,
+    AddressKeywordError,
     extract_address_info,
     get_address_info,
+    search_addresses,
 )
 from app.domains.contract.config import ContractSettings
 
@@ -28,8 +28,13 @@ JUSO = {
 }
 
 
-def _body(juso: list[dict] | None, error_code: str = "0", message: str = "정상") -> dict:
-    return {"results": {"common": {"errorCode": error_code, "errorMessage": message}, "juso": juso}}
+def _body(
+    juso: list[dict] | None, error_code: str = "0", message: str = "정상", total: int | None = None
+) -> dict:
+    common = {"errorCode": error_code, "errorMessage": message}
+    if total is not None:
+        common["totalCount"] = str(total)
+    return {"results": {"common": common, "juso": juso}}
 
 
 @pytest.fixture
@@ -50,11 +55,10 @@ def _client(handler) -> httpx.AsyncClient:
 @pytest.mark.anyio
 async def test_get_address_info_returns_first_result():
     def handler(request: httpx.Request) -> httpx.Response:
-        form = parse_qs(request.content.decode())
-        assert request.method == "POST"
-        assert form["confmKey"] == ["test-key"]
-        assert form["keyword"] == ["테스트로 1"]
-        assert "test-key" not in str(request.url)  # 승인키가 URL(로그)에 남지 않는다
+        assert request.method == "GET"
+        assert request.url.params["confmKey"] == "test-key"
+        assert request.url.params["keyword"] == "테스트로 1"
+        assert request.url.params["countPerPage"] == "1"
         return httpx.Response(200, json=_body([JUSO, {**JUSO, "lnbrMnnm": "999"}]))
 
     async with _client(handler) as client:
@@ -180,3 +184,57 @@ async def test_get_address_info_wraps_non_transport_request_error(error_type):
     async with _client(handler) as client:
         with pytest.raises(AddressAPIError):
             await get_address_info("테스트로 1", client=client)
+
+
+# --- search_addresses (후보 목록, ai #95) ------------------------------------
+
+
+@pytest.mark.anyio
+async def test_search_addresses_returns_page_and_total():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["currentPage"] == "2"
+        assert request.url.params["countPerPage"] == "5"
+        return httpx.Response(200, json=_body([JUSO, JUSO], total=12))
+
+    async with _client(handler) as client:
+        result = await search_addresses("테스트로", page=2, size=5, client=client)
+
+    assert result.items == [JUSO, JUSO]
+    assert result.total_count == 12
+
+
+@pytest.mark.anyio
+async def test_search_addresses_returns_empty_when_no_result():
+    body = _body(None, total=0)
+
+    async with _client(lambda _req: httpx.Response(200, json=body)) as client:
+        result = await search_addresses("없는 주소", client=client)
+
+    assert result.items == []
+    assert result.total_count == 0
+
+
+@pytest.mark.anyio
+async def test_search_addresses_raises_keyword_error_with_api_message():
+    body = _body(None, error_code="E0008", message="검색어는 두글자 이상 입력되어야 합니다.")
+
+    async with _client(lambda _req: httpx.Response(200, json=body)) as client:
+        with pytest.raises(AddressKeywordError) as exc_info:
+            await search_addresses("가", client=client)
+
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.message == "검색어는 두글자 이상 입력되어야 합니다."
+
+
+@pytest.mark.anyio
+async def test_search_addresses_raises_api_error_on_unexpected_body():
+    async with _client(lambda _req: httpx.Response(200, json={"foo": 1})) as client:
+        with pytest.raises(AddressAPIError):
+            await search_addresses("테스트로", client=client)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("page", "size"), [(0, 10), (1, 0), (1, 101)])
+async def test_search_addresses_validates_page_and_size(page, size):
+    with pytest.raises(ValueError):
+        await search_addresses("테스트로", page=page, size=size)
