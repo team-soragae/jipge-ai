@@ -10,9 +10,11 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 from sqlalchemy import func, select, update
 
 from app.db.session import dispose_engine, get_engine
+from app.domains.housing.batch import load_tables
 from app.domains.housing.batch.load_tables import (
     rate_base_date,
     read_base_rates,
@@ -190,6 +192,49 @@ def test_transit_network_needs_both_sources(transit_dir: Path) -> None:
 
     with pytest.raises(FileNotFoundError):
         read_transit_network(transit_dir)
+
+
+class _CacheStub:
+    """load_all이 통근 캐시를 지우는지만 본다."""
+
+    def __init__(self, fail: bool = False) -> None:
+        self.cleared = 0
+        self.fail = fail
+
+
+@pytest.fixture
+def cache(monkeypatch) -> _CacheStub:
+    stub = _CacheStub()
+
+    async def fake_run_dataset(_engine, _dataset, _data_dir) -> bool:
+        return True
+
+    async def fake_clear(_valkey) -> int:
+        if stub.fail:
+            raise RedisConnectionError("down")
+        stub.cleared += 1
+        return 3
+
+    monkeypatch.setattr(load_tables, "run_dataset", fake_run_dataset)
+    monkeypatch.setattr(load_tables, "clear_commute_cache", fake_clear)
+    monkeypatch.setattr(load_tables, "get_valkey", lambda: None)
+    return stub
+
+
+@pytest.mark.anyio
+async def test_load_all_clears_commute_cache_after_transit(cache: _CacheStub) -> None:
+    assert await load_tables.load_all(None, Path("."), ["BASE_RATE"]) is True
+    assert cache.cleared == 0
+
+    assert await load_tables.load_all(None, Path("."), ["TRANSIT_NETWORK"]) is True
+    assert cache.cleared == 1
+
+
+@pytest.mark.anyio
+async def test_load_all_fails_when_cache_cannot_be_cleared(cache: _CacheStub) -> None:
+    cache.fail = True
+
+    assert await load_tables.load_all(None, Path("."), ["TRANSIT_NETWORK"]) is False
 
 
 # ---------------------------------------------------------------- 테이블에 넣기 (DB)

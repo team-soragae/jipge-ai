@@ -17,16 +17,27 @@
 
 직장 한 곳에서 거꾸로 한 번만 최단 시간을 구하면(다익스트라), 모든 역·정류소에서 직장까지의
 시간이 나온다. 동마다 가까운 역·정류소 시간 중 가장 짧은 것을 고른다.
+
+캐시 (설계서 4.4 캐시)
+- 직장 좌표를 500m 격자 칸으로 바꾸고, 칸 중심점에서 계산한다. 같은 칸이면 누가 물어도 같은 값이다.
+- Valkey 키 `commute:{칸 x}:{칸 y}`에 동 전부의 시간을 JSON 한 묶음으로 30일 둔다.
+  직장 좌표 원본은 저장하지 않는다.
+- 노선 지도를 다시 넣으면(load_tables TRANSIT_NETWORK) `commute:*`를 지운다.
+- Valkey가 안 되면 캐시 없이 계산한다. 통근 시간은 추천의 필수 값이라 캐시 때문에 멈추지 않는다.
 """
 
 import asyncio
 import heapq
+import json
+import logging
 import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 
 from pyproj import Transformer
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from shapely import STRtree, points
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -48,10 +59,17 @@ DWELL_MIN = 0.5
 ACCESS_RADIUS_M = 1500.0
 TRANSFER_RADIUS_M = 500.0
 
+CELL_M = 500  # 직장 격자 칸 한 변
+CACHE_PREFIX = "commute:"
+CACHE_TTL_SEC = 30 * 24 * 60 * 60  # 30일
+
 LATLNG_CRS = "EPSG:4326"
 METER_CRS = "EPSG:5186"  # 거리를 m로 재려고 평면 좌표로 바꾼다
 
 _to_meters = Transformer.from_crs(LATLNG_CRS, METER_CRS, always_xy=True)
+_to_latlng = Transformer.from_crs(METER_CRS, LATLNG_CRS, always_xy=True)
+
+logger = logging.getLogger(__name__)
 
 
 def walk_minutes(meters: float) -> float:
@@ -247,3 +265,63 @@ async def load_graph(conn: AsyncConnection) -> tuple[TransitGraph, list[Place]]:
         raise ValueError("transit_stops가 비어 있습니다. load_tables로 노선 지도를 먼저 넣으세요.")
     graph = await asyncio.to_thread(build_graph, lines, stops, links)
     return graph, places
+
+
+# ---------------------------------------------------------------- 캐시
+
+
+def cell_of(latitude: float, longitude: float) -> tuple[int, int]:
+    """좌표가 든 500m 칸 번호."""
+    x, y = to_xy(latitude, longitude)
+    return math.floor(x / CELL_M), math.floor(y / CELL_M)
+
+
+def cell_center(cell: tuple[int, int]) -> tuple[float, float]:
+    """칸 중심점의 (위도, 경도)."""
+    lng, lat = _to_latlng.transform((cell[0] + 0.5) * CELL_M, (cell[1] + 0.5) * CELL_M)
+    return lat, lng
+
+
+def cache_key(cell: tuple[int, int]) -> str:
+    return f"{CACHE_PREFIX}{cell[0]}:{cell[1]}"
+
+
+async def _read_cache(valkey: Redis, key: str) -> dict[str, int] | None:
+    try:
+        cached = await valkey.get(key)
+    except RedisError as e:
+        logger.warning("통근 캐시 읽기 실패, 캐시 없이 계산(%s)", type(e).__name__)
+        return None
+    return json.loads(cached) if cached else None
+
+
+async def _write_cache(valkey: Redis, key: str, minutes: dict[str, int]) -> None:
+    try:
+        await valkey.set(key, json.dumps(minutes, separators=(",", ":")), ex=CACHE_TTL_SEC)
+    except RedisError as e:
+        logger.warning("통근 캐시 저장 실패(%s)", type(e).__name__)
+
+
+async def get_commute_minutes(
+    conn: AsyncConnection, valkey: Redis, work_lat: float, work_lng: float
+) -> dict[str, int]:
+    """직장 칸 기준 동마다의 통근 시간(분). 캐시에 있으면 그대로, 없으면 계산해서 넣는다."""
+    cell = cell_of(work_lat, work_lng)
+    key = cache_key(cell)
+    cached = await _read_cache(valkey, key)
+    if cached is not None:
+        return cached
+
+    graph, places = await load_graph(conn)
+    center_lat, center_lng = cell_center(cell)
+    minutes = await asyncio.to_thread(commute_minutes, graph, places, center_lat, center_lng)
+    await _write_cache(valkey, key, minutes)
+    return minutes
+
+
+async def clear_commute_cache(valkey: Redis) -> int:
+    """`commute:*` 캐시를 모두 지우고 지운 수를 돌려준다. 노선 지도를 다시 넣은 뒤 부른다."""
+    keys = [key async for key in valkey.scan_iter(match=f"{CACHE_PREFIX}*", count=500)]
+    for i in range(0, len(keys), 500):
+        await valkey.delete(*keys[i : i + 500])
+    return len(keys)

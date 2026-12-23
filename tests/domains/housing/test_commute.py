@@ -3,16 +3,25 @@
 위도 0.001도는 약 111m다. 역 사이를 0.1도(약 11km) 떨어뜨려 걷기로는 이길 수 없게 한다.
 """
 
-import pytest
+import json
 
+import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
+
+from app.domains.housing import commute
 from app.domains.housing.commute import (
     LineRow,
     LinkRow,
     Place,
     StopRow,
     build_graph,
+    cache_key,
+    cell_center,
+    cell_of,
+    clear_commute_cache,
     commute_minutes,
     first_wait,
+    get_commute_minutes,
     round_minutes,
     walk_minutes,
 )
@@ -145,3 +154,109 @@ def test_returns_every_place():
     result = commute_minutes(graph, places, LAT + 0.1, LNG)
 
     assert result == {"D1": 14, "D2": 0}
+
+
+# ---------------------------------------------------------------- 캐시
+
+
+class FakeValkey:
+    """get·set·scan_iter·delete만 흉내 낸다. fail=True면 모든 명령이 실패한다."""
+
+    def __init__(self, data=None, fail=False):
+        self.data = dict(data or {})
+        self.ttl = {}
+        self.fail = fail
+
+    def _check(self):
+        if self.fail:
+            raise RedisConnectionError("down")
+
+    async def get(self, key):
+        self._check()
+        return self.data.get(key)
+
+    async def set(self, key, value, ex=None):
+        self._check()
+        self.data[key] = value
+        self.ttl[key] = ex
+
+    async def scan_iter(self, match, count=None):
+        self._check()
+        prefix = match.rstrip("*")
+        for key in list(self.data):
+            if key.startswith(prefix):
+                yield key
+
+    async def delete(self, *keys):
+        self._check()
+        for key in keys:
+            self.data.pop(key, None)
+
+
+@pytest.fixture
+def fake_compute(monkeypatch):
+    """DB와 계산을 가짜로 바꾸고, 계산에 들어온 좌표를 기록한다."""
+    calls = []
+
+    async def fake_load_graph(_conn):
+        return "graph", ["places"]
+
+    def fake_commute(graph, places, lat, lng):
+        calls.append((lat, lng))
+        return {"1111010100": 30}
+
+    monkeypatch.setattr(commute, "load_graph", fake_load_graph)
+    monkeypatch.setattr(commute, "commute_minutes", fake_commute)
+    return calls
+
+
+def test_same_cell_for_nearby_points_and_center_inside_cell():
+    cell = cell_of(37.5663, 126.9779)
+
+    lat, lng = cell_center(cell)
+
+    assert cell_of(lat, lng) == cell
+    assert cache_key(cell) == f"commute:{cell[0]}:{cell[1]}"
+    assert cell_of(37.5663 + 0.01, 126.9779) != cell  # 약 1.1km 북쪽은 다른 칸
+
+
+@pytest.mark.anyio
+async def test_cache_miss_computes_at_cell_center_and_saves(fake_compute):
+    valkey = FakeValkey()
+
+    result = await get_commute_minutes(None, valkey, 37.5663, 126.9779)
+
+    key = cache_key(cell_of(37.5663, 126.9779))
+    assert result == {"1111010100": 30}
+    assert json.loads(valkey.data[key]) == result
+    assert valkey.ttl[key] == 30 * 24 * 60 * 60
+    assert fake_compute == [pytest.approx(cell_center(cell_of(37.5663, 126.9779)))]
+    assert "37.5663" not in valkey.data[key]  # 직장 좌표 원본은 저장하지 않는다
+
+
+@pytest.mark.anyio
+async def test_cache_hit_skips_computing(fake_compute):
+    key = cache_key(cell_of(37.5663, 126.9779))
+    valkey = FakeValkey({key: '{"1111010100":12}'})
+
+    result = await get_commute_minutes(None, valkey, 37.5663, 126.9779)
+
+    assert result == {"1111010100": 12}
+    assert fake_compute == []
+
+
+@pytest.mark.anyio
+async def test_computes_without_cache_when_valkey_is_down(fake_compute):
+    result = await get_commute_minutes(None, FakeValkey(fail=True), 37.5663, 126.9779)
+
+    assert result == {"1111010100": 30}
+
+
+@pytest.mark.anyio
+async def test_clear_commute_cache_deletes_commute_keys_only():
+    valkey = FakeValkey({"commute:1:2": "{}", "commute:3:4": "{}", "guest:abc": "x"})
+
+    count = await clear_commute_cache(valkey)
+
+    assert count == 2
+    assert list(valkey.data) == ["guest:abc"]

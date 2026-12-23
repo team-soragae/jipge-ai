@@ -18,6 +18,8 @@ data/processed/의 CSV를 #103·#40에서 만든 테이블에 넣는다. 순서�
   끝나면 SUCCESS/FAILED와 건수·데이터 기준일을 적는다.
   적재가 실패해도 기록은 남도록 기록과 적재를 다른 트랜잭션으로 나눈다.
 - 한 데이터셋이 실패하면 뒤 데이터셋은 넣지 않는다. 동이 없으면 매매가 외래 키에 걸리기 때문이다.
+- TRANSIT_NETWORK를 넣으면 옛 노선 지도로 계산한 통근 캐시(Valkey `commute:*`)를 지운다.
+  지우지 못하면 실패로 끝내서, 다시 실행하거나 손으로 지우게 한다.
 
 실행 예 (jipge-infra DB가 켜져 있고 `uv run alembic upgrade head`가 끝난 상태):
     uv run python -m app.domains.housing.batch.load_tables
@@ -36,12 +38,15 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from redis.exceptions import RedisError
 from sqlalchemy import delete, func, insert, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from app.clients.valkey import close_valkey, get_valkey
 from app.core.logging import setup_logging
 from app.db.session import dispose_engine, get_engine
+from app.domains.housing.commute import clear_commute_cache
 from app.domains.housing.models import (
     BaseRate,
     DataSyncLog,
@@ -356,6 +361,22 @@ async def load_all(
             continue
         if not await run_dataset(engine, dataset, data_dir):
             return False
+        if dataset.name == "TRANSIT_NETWORK" and not await _clear_commute_cache():
+            return False
+    return True
+
+
+async def _clear_commute_cache() -> bool:
+    try:
+        count = await clear_commute_cache(get_valkey())
+    except RedisError as e:
+        logger.error(
+            "통근 캐시를 지우지 못했습니다(%s). "
+            "Valkey를 켜고 다시 실행하거나 commute:* 키를 지우세요.",
+            type(e).__name__,
+        )
+        return False
+    logger.info("통근 캐시 %d개 삭제", count)
     return True
 
 
@@ -364,6 +385,7 @@ async def _main(data_dir: Path, names: Sequence[str]) -> int:
         ok = await load_all(get_engine(), data_dir, names)
     finally:
         await dispose_engine()
+        await close_valkey()
     return 0 if ok else 1
 
 
