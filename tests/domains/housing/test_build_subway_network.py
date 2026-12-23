@@ -251,3 +251,10 @@ def test_write_csvs_adds_subway_prefix(tmp_path):
             "is_estimated": "false",
         }
     ]
+
+
+def test_gtx_a_is_not_included():
+    used = {line for lines in subway.ID_ORDER_LINES.values() for line in lines}
+    used |= {line for lines, _ in subway.MANUAL_LINES.values() for line in lines}
+
+    assert "수도권 광역급행철도" not in used
