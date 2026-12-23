@@ -1,1 +1,61 @@
-"""주거지원 정책 검색 · 자격 판정 입출력 스키마. (담당: 용현)"""
+"""주거지원 정책 검색 · 자격 판정 입출력 스키마. (담당: 용현)
+
+enum 값은 docs/tools/policy_judge_eligibility.md v0.2 3·4·6절과 같다.
+"""
+
+from enum import StrEnum
+
+
+class PolicyId(StrEnum):
+    """판정 대상 정책 (명세 3절)."""
+
+    MOLIT_YOUTH_MONTHLY_RENT = "MOLIT_YOUTH_MONTHLY_RENT"  # 국토부 청년월세 지원
+    SEOUL_YOUTH_MONTHLY_RENT = "SEOUL_YOUTH_MONTHLY_RENT"  # 서울시 청년월세 지원
+    SH_YOUTH_PURCHASE_RENTAL = "SH_YOUTH_PURCHASE_RENTAL"  # SH 청년 매입임대 (미지원)
+    YOUTH_SAFE_HOUSING = "YOUTH_SAFE_HOUSING"  # 청년안심주택 (미지원)
+
+
+class ConditionId(StrEnum):
+    """판정 조건 (명세 6.2절)."""
+
+    AGE = "AGE"
+    RESIDENCE_REGION = "RESIDENCE_REGION"
+    LIVING_INDEPENDENTLY = "LIVING_INDEPENDENTLY"
+    HOUSEHOLD_TYPE = "HOUSEHOLD_TYPE"
+    TENURE = "TENURE"
+    PUBLIC_RENTAL = "PUBLIC_RENTAL"
+    RENT_LIMIT = "RENT_LIMIT"
+    LANDLORD_RELATION = "LANDLORD_RELATION"
+    CONTRACT_HOLDER = "CONTRACT_HOLDER"
+    HOME_OWNERSHIP = "HOME_OWNERSHIP"
+    INCOME = "INCOME"
+    ASSET = "ASSET"
+    CAR_VALUE = "CAR_VALUE"
+    ORIGIN_HOUSEHOLD = "ORIGIN_HOUSEHOLD"
+    BASIC_LIVELIHOOD = "BASIC_LIVELIHOOD"
+    DUPLICATE_BENEFIT = "DUPLICATE_BENEFIT"
+
+
+class BenefitProgram(StrEnum):
+    """수혜 이력에 쓰는 사업 (명세 4.4절)."""
+
+    MOLIT_YOUTH_MONTHLY_RENT = "MOLIT_YOUTH_MONTHLY_RENT"
+    MOLIT_YOUTH_MONTHLY_RENT_SPECIAL_24 = "MOLIT_YOUTH_MONTHLY_RENT_SPECIAL_24"
+    SEOUL_YOUTH_MONTHLY_RENT = "SEOUL_YOUTH_MONTHLY_RENT"
+    DISTRICT_YOUTH_MONTHLY_RENT = "DISTRICT_YOUTH_MONTHLY_RENT"
+    SEOUL_YOUTH_ALLOWANCE = "SEOUL_YOUTH_ALLOWANCE"
+    SELF_RELIANCE_YOUTH_RENT = "SELF_RELIANCE_YOUTH_RENT"
+
+
+class ApplicationStatus(StrEnum):
+    """신청 상태 (명세 6.2절 ApplyInfo)."""
+
+    UPCOMING = "UPCOMING"
+    OPEN = "OPEN"
+    CLOSED = "CLOSED"
+    ALWAYS_OPEN = "ALWAYS_OPEN"
+
+
+class NoticeSeverity(StrEnum):
+    INFO = "INFO"
+    WARNING = "WARNING"
