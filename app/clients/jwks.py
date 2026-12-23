@@ -19,6 +19,8 @@ JWKS_PATH = "/internal/v1/jwks"
 class UpstreamUnavailableError(JipgeError):
     """JWKS를 받지 못했다(연결 실패, 2초 초과, 오류 응답, 형식 오류). 문구는 API 명세 v2.1 262행.
 
+    세션 확인(auth.py 5번)에서 Valkey에 접속하지 못할 때도 같은 이유로 이 오류를 쓴다.
+
     사용자 토큰 문제가 아니므로 401로 바꾸지 않는다.
     화면이 로그인 만료로 처리하지 않게 503으로 둔다.
     """
