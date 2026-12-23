@@ -12,6 +12,8 @@
 - 첫 대기 = 지하철 3분, 버스 배차간격 ÷ 2 (배차간격이 없으면 3분)
 - 환승 = 5분. 같은 역·정류소에서 갈아타면 5분, 500m 안 다른 역·정류소로 걸어가면 걷는 시간 + 5분
 - 정차 = 구간마다 30초
+- 버스 구간 시간 × 1.3: 보완 ①(15쌍 실측 비교)에서 버스 경로가 실제보다 짧게 나와 맞춘 값.
+  1.0~1.5를 0.1씩 넣어 보니 1.3에서 평균 오차가 가장 작았고(4.3 → 3.1분), 그 뒤로는 줄지 않았다
 - 역·정류소 찾기 = 출발점·도착점에서 1.5km 안. 없으면 가장 가까운 1곳
 - 결과는 분 단위 정수(반올림)
 
@@ -56,6 +58,7 @@ SUBWAY_FIRST_WAIT_MIN = 3.0
 DEFAULT_FIRST_WAIT_MIN = 3.0  # 배차간격이 없는 버스
 TRANSFER_MIN = 5.0
 DWELL_MIN = 0.5
+BUS_TIME_FACTOR = 1.3  # 버스 구간 속도(sectSpd)가 출근 시간보다 빨라서 늘린다. 위 설명 참고
 ACCESS_RADIUS_M = 1500.0
 TRANSFER_RADIUS_M = 500.0
 
@@ -178,7 +181,8 @@ def build_graph(
     for link in links:
         a = ride_node(stop_index[link.from_stop_id], link.line_id)
         b = ride_node(stop_index[link.to_stop_id], link.line_id)
-        reverse[b].append((a, link.minutes + DWELL_MIN))
+        factor = BUS_TIME_FACTOR if line_info[link.line_id].mode == TransitMode.BUS else 1.0
+        reverse[b].append((a, link.minutes * factor + DWELL_MIN))
 
     # 걸어서 갈아타기: 500m 안의 다른 역·정류소
     left, right = tree.query(points(stop_xy), predicate="dwithin", distance=TRANSFER_RADIUS_M)

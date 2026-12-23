@@ -107,13 +107,13 @@ def test_walking_transfer_within_500m_only(gap, connected):
         assert result > 60  # 갈아탈 수 없어 대중교통 경로가 없다
 
 
-def test_bus_first_wait_is_half_headway():
+def test_bus_waits_half_headway_and_rides_slower():
     graph = build_graph(
         [BUS], [stop("A", LAT), stop("B", LAT + 0.1)], [LinkRow(BUS.line_id, "A", "B", 20)]
     )
 
-    # 배차 10분 ÷ 2 = 5 + 20 + 0.5 = 25.5 → 26
-    assert minutes_from(graph, LAT, LNG, LAT + 0.1) == 26
+    # 배차 10분 ÷ 2 = 5 + 버스 20분 × 1.3 = 26 + 정차 0.5 = 31.5 → 32
+    assert minutes_from(graph, LAT, LNG, LAT + 0.1) == 32
 
 
 def test_walking_only_when_faster():
