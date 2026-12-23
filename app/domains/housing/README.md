@@ -13,9 +13,13 @@
 | 5 | `uv run python -m app.domains.housing.batch.parse_trade` | `data/raw/trade/` | `data/processed/sale_transactions.csv` | #36 |
 | 6 | `uv run python -m app.domains.housing.batch.collect_base_rate` | 한국은행 ECOS API | `data/raw/base_rate/`, `data/processed/base_rates.csv` | #39 |
 | 7 | `uv run python -m app.domains.housing.batch.build_life_factors` | `data/raw/life/`, `juso`, `umd_boundary` | `data/processed/life_factors.csv` | #37 |
+| 8 | `uv run python -m app.domains.housing.batch.build_subway_network` | `data/raw/subway/`, `umd_boundary` | `data/processed/subway_{lines,stops,links}.csv` | #40 |
+| 9 | `uv run python -m app.domains.housing.batch.download_bus` | 서울시 노선정보조회 API | `data/raw/bus/{YYYYMM}/` | #40 |
+| 10 | `uv run python -m app.domains.housing.batch.build_bus_network` | `data/raw/bus/`, `umd_boundary` | `data/processed/bus_{lines,stops,links}.csv` | #40 |
+| 11 | `uv run python -m app.domains.housing.batch.load_tables` | `data/processed/` | DB 테이블 (`--datasets`로 골라 넣기) | #108, #40 |
 
 - `data/`는 git에 올리지 않아요. 원본 파일은 각자 받아요.
-- 국토부 다운로드는 `.env`의 `HOUSING_DATA_GO_KR_API_KEY`(공공데이터포털 Decoding 키), 금리 수집은 `HOUSING_ECOS_API_KEY`(한국은행 ECOS 인증키)가 필요해요.
+- 국토부 다운로드와 버스 다운로드는 `.env`의 `HOUSING_DATA_GO_KR_API_KEY`(공공데이터포털 Decoding 키), 금리 수집은 `HOUSING_ECOS_API_KEY`(한국은행 ECOS 인증키)가 필요해요. 버스는 공공데이터포털에서 "서울특별시 노선정보조회 서비스"를 활용신청해야 해요.
 - 매일 자동 실행은 데이터 갱신 배치(#44)에서 설정해요.
 
 ## 2. 국토부 실거래 다운로드 (전월세·매매 공통)
@@ -137,3 +141,24 @@
 도시계획시설 공원에는 한강공원과 올림픽공원이 없어요. 그래서 생활권계획 공원(ZON216)에서 강변공원(한강공원 11곳, 중랑천·안양천·탄천 둔치)과 기타공원(올림픽공원, 용산가족공원 등)을 더해요. 두 파일이 겹치는 곳은 한 번만 세요.
 
 창덕궁·창경궁·종묘 같은 고궁은 도시계획상 근린공원이라 공원에 들어가요.
+
+## 7. 대중교통 노선 지도 (통근 계산, #40)
+
+통근 시간을 외부 길찾기 API 없이 계산하려고 지하철·버스 노선 지도를 `transit_lines`·`transit_stops`·`transit_links`에 넣어요. 계산 규칙은 jipge-docs 지역추천 설계서 4.4절을 따라요.
+
+**원본**
+
+| 원천 | 받는 곳 | 형식 |
+| --- | --- | --- |
+| 서울시 역사마스터 정보 (서울 열린데이터광장) | `data/raw/subway/서울시 역사마스터 정보.csv` | CSV, CP949 |
+| 서울교통공사 역간거리 및 소요시간 (OA-12034) | `data/raw/subway/서울교통공사 역간거리 및 소요시간_YYMMDD.csv` | CSV, CP949 |
+| 서울시 노선정보조회 서비스 (`ws.bus.go.kr`) | `download_bus`가 `data/raw/bus/{YYYYMM}/`에 저장 | JSON |
+| 법정동 경계 (서울 경계 판단) | `data/raw/umd_boundary/` | SHP |
+
+**순서**: 8 → 9 → 10 → 11(`--datasets TRANSIT_NETWORK`). 월 1회 다시 받아요.
+
+- 버스는 서울 출퇴근 노선(간선·지선·마을·광역·순환)만 받아요. 2026-12 기준 668개라 하루 호출 한도(1,000건) 안에 끝나요. 한도에 걸리면 다음 날 다시 실행하면 이어 받아요.
+- 지하철·버스 CSV는 둘 다 있어야 적재돼요. 세 테이블을 한 트랜잭션에서 지우고 다시 넣고, 끝나면 통근 캐시(Valkey `commute:*`)를 지워요.
+- 2026-12 결과: 지하철 노선 19·역 394·구간 774, 버스 노선 658·정류소 10,706·구간 33,641
+
+**계산 확인**: `uv run python -m app.domains.housing.batch.check_commute --lat 37.5663 --lng 126.9779` — 직장 좌표를 넣으면 동마다 통근 시간을 보여 줘요. 좌표와 결과는 저장하지 않아요.
