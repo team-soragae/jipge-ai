@@ -46,7 +46,7 @@
 | `max_commute_minutes` | `int` | 예 | 아니요 | - | 10~120 | 분 | SESSION_STATE | 최대 통근 |
 | `max_deposit_krw` | `int` | 예 | 아니요 | - | 0 이상 | 원 | SESSION_STATE | 보증금 상한 |
 | `max_monthly_rent_krw` | `int` | 조건부 | 예 | `null` | 0 이상 | 원 | SESSION_STATE | 월세 선택 시 필수, 관리비 제외 |
-| `rent_types` | `list[RentType]` | 예 | 아니요 | - | `JEONSE`, `MONTHLY` | - | SESSION_STATE | 1개 이상. `[담당자 확인 필요]` 상태 설계서 3.1의 `conditions`에 거래 유형 경로가 아직 없다(소민) |
+| `rent_types` | `list[RentType]` | 예 | 아니요 | - | `JEONSE`, `MONTHLY` | - | SESSION_STATE | 1개 이상 (`conditions.housing.rentTypes`) |
 | `priorities` | `list[HousingPriority]` | 아니요 | 아니요 | `[COMMUTE, COST]` | 5종 중 최대 3개 | - | `[LLM_ARGUMENT, SESSION_STATE]` | 순서가 우선순위 |
 | `building_types` | `list[BuildingType]` | 아니요 | 아니요 | 4종 전체 | `APT`, `ROW_HOUSE`, `OFFICETEL`, `DETACHED` | - | SESSION_STATE | 주택 유형 |
 | `area_bands` | `list[AreaBand]` | 아니요 | 아니요 | `[UNDER_20, A20_40]` | `UNDER_20`, `A20_40`, `A40_60`, `OVER_60` | ㎡ | SESSION_STATE | 전용면적 구간, 여러 개 선택 가능 (`conditions.housing.areaBands`) |

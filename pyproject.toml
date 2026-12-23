@@ -17,6 +17,7 @@ dependencies = [
     "pyshp>=3.2.0",
     "python-multipart>=0.0.37",
     "python-ulid>=4.2.0",
+    "pyyaml>=6.0.4",
     "redis>=8.2.1",
     "shapely>=2.2.0",
     "sqlalchemy[asyncio]>=2.1.10",
