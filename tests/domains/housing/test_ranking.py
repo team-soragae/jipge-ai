@@ -1,4 +1,4 @@
-"""추천 순위 계산 테스트. 실제 시세 대신 작은 가짜 동네로 검증한다. (설계서 5.1~5.4)"""
+"""추천 순위 계산 테스트. 실제 시세 대신 작은 가짜 동네로 검증한다. (설계서 5.1~5.6)"""
 
 from fractions import Fraction
 
@@ -10,6 +10,7 @@ from app.domains.housing.ranking import (
     Conditions,
     HousingPriority,
     PriceRow,
+    RelaxSuggestion,
     dong_cost_krw,
     fits_budget,
     fitting_prices,
@@ -17,7 +18,9 @@ from app.domains.housing.ranking import (
     percentiles,
     rank_regions,
     rank_sum_weights,
+    relax_suggestions,
     representative,
+    representatives_by_rent_type,
     resolve_priorities,
 )
 
@@ -43,12 +46,9 @@ def monthly(deposit, rent, building=OFFICETEL, area=A20_40, level=DONG, count=10
 
 
 def dong(code, prices, commute=30, safety=50.0, convenience=50.0, park=50.0):
-    return Candidate(
-        code,
-        prices,
-        commute,
-        {"SAFETY": safety, "CONVENIENCE": convenience, "PARK": park},
-    )
+    scores = {"SAFETY": safety, "CONVENIENCE": convenience, "PARK": park}
+    # None으로 넘긴 요소는 점수가 없는 동으로 만든다
+    return Candidate(code, prices, commute, {k: v for k, v in scores.items() if v is not None})
 
 
 def cond(
@@ -261,3 +261,168 @@ def test_fitting_prices_are_kept_for_cards():
     expensive = jeonse(20_000)
     result = rank_regions([dong("A", [cheap, expensive])], cond(), RATE)
     assert result.regions[0].fitting_prices == [cheap]
+
+
+# ---------- 점수 없는 생활 요소 ----------
+
+
+def test_missing_factor_is_dropped_and_weights_recomputed():
+    # B 동에 안전 점수가 없다 → 안전을 빼고 통근 하나로만(100%) 순위를 매긴다
+    cands = [
+        dong("A", [jeonse(5_000)], commute=40, safety=90.0),
+        dong("B", [jeonse(5_000)], commute=20, safety=None),
+    ]
+    r = rank_regions(cands, cond(priorities=(SAFETY, COMMUTE)), RATE)
+    assert r.missing_factors == [SAFETY]
+    assert r.priorities == [COMMUTE]
+    assert r.weights == {COMMUTE: Fraction(1)}
+    assert not r.used_default_priorities
+    assert [x.bjd_code for x in r.regions] == ["B", "A"]
+
+
+def test_all_chosen_factors_missing_falls_back_to_default():
+    cands = [dong("A", [jeonse(5_000)], park=None), dong("B", [jeonse(6_000)], park=70.0)]
+    r = rank_regions(cands, cond(priorities=(PARK,)), RATE)
+    assert r.missing_factors == [PARK]
+    assert r.priorities == [COMMUTE, COST]
+    assert r.used_default_priorities
+
+
+def test_missing_factor_outside_candidates_is_ignored():
+    # 점수가 없는 C는 통근으로 떨어졌으니 안전을 빼지 않는다
+    cands = [
+        dong("A", [jeonse(5_000)], safety=80.0),
+        dong("B", [jeonse(5_000)], safety=60.0),
+        dong("C", [jeonse(5_000)], commute=90, safety=None),
+    ]
+    r = rank_regions(cands, cond(priorities=(SAFETY,)), RATE)
+    assert r.missing_factors == []
+    assert [x.bjd_code for x in r.regions] == ["A", "B"]
+
+
+# ---------- 카드에 붙일 값 (설계서 5.5) ----------
+
+
+def test_representative_prices_one_per_rent_type_jeonse_first():
+    rows = [
+        monthly(1_000, 50, count=30),
+        jeonse(9_000, count=5),
+        jeonse(8_000, count=20),
+    ]
+    reps = representatives_by_rent_type(rows, RATE)
+    assert reps == [rows[2], rows[0]]  # 전세 대표(거래 많은 것) → 월세 대표
+
+
+def test_region_has_representative_prices_for_chosen_rent_types_only():
+    cands = [dong("A", [jeonse(5_000), monthly(1_000, 40)])]
+    r = rank_regions(cands, cond(), RATE)  # 전세만 골랐다
+    assert [p.rent_type for p in r.regions[0].representative_prices] == [JEONSE]
+
+
+def test_strengths_are_chosen_factors_at_or_above_50_top_two():
+    # 3곳: 통근 A 최고(100), 안전 A 중간(50), 공원 A 최저(0)
+    cands = [
+        dong("A", [jeonse(5_000)], commute=10, safety=50.0, park=10.0),
+        dong("B", [jeonse(5_000)], commute=20, safety=90.0, park=50.0),
+        dong("C", [jeonse(5_000)], commute=30, safety=10.0, park=90.0),
+    ]
+    r = rank_regions(cands, cond(priorities=(PARK, SAFETY, COMMUTE)), RATE)
+    by_code = {x.bjd_code: x for x in r.regions}
+    assert by_code["A"].strengths == [COMMUTE, SAFETY]  # 100, 50 (50은 포함)
+    assert by_code["C"].strengths == [PARK]  # 공원 100, 안전·통근 0
+
+
+def test_strength_tie_keeps_priority_order():
+    cands = [
+        dong("A", [jeonse(5_000)], commute=10, safety=90.0),
+        dong("B", [jeonse(5_000)], commute=20, safety=10.0),
+    ]
+    r = rank_regions(cands, cond(priorities=(SAFETY, COMMUTE)), RATE)
+    assert r.regions[0].strengths == [SAFETY, COMMUTE]  # 둘 다 100 → 1순위 먼저
+
+
+# ---------- 결과 없음 완화 제안 (설계서 5.6) ----------
+
+
+def test_commute_relax_stops_at_first_value_with_results():
+    cands = [dong("A", [jeonse(5_000)], commute=55), dong("B", [jeonse(5_000)], commute=62)]
+    got = relax_suggestions(cands, cond(max_commute=40))
+    assert got[0] == RelaxSuggestion("conditions.commute.maxMinutes", 60, 1)  # 50분은 0곳
+
+
+def test_commute_relax_stops_at_120():
+    cands = [dong("A", [jeonse(5_000)], commute=125)]
+    assert relax_suggestions(cands, cond(max_commute=110)) == []
+
+
+def test_area_relax_adds_neighbor_band_as_full_list():
+    cands = [dong("A", [jeonse(5_000, area=A40_60)])]
+    got = relax_suggestions(cands, cond(areas=(U20, A20_40)))
+    assert got == [
+        RelaxSuggestion("conditions.housing.areaBands", ["UNDER_20", "A20_40", "A40_60"], 1)
+    ]
+
+
+def test_area_relax_picks_neighbor_with_more_regions():
+    cands = [
+        dong("A", [jeonse(5_000, area=U20)]),
+        dong("B", [jeonse(5_000, area=A40_60)]),
+        dong("C", [jeonse(5_000, area=A40_60)]),
+    ]
+    got = relax_suggestions(cands, cond(areas=(A20_40,)))
+    assert got == [RelaxSuggestion("conditions.housing.areaBands", ["A20_40", "A40_60"], 2)]
+
+
+def test_building_relax_adds_all_unchosen_types():
+    cands = [dong("A", [jeonse(5_000, building=DETACHED)])]
+    got = relax_suggestions(cands, cond(buildings=(OFFICETEL,)))
+    assert got == [
+        RelaxSuggestion(
+            "conditions.housing.buildingTypes", ["APT", "ROW_HOUSE", "OFFICETEL", "DETACHED"], 1
+        )
+    ]
+
+
+def test_rent_relax_steps_by_50k_up_to_150_percent():
+    c = cond(deposit_krw=10_000_000, rent_krw=400_000, rent_types=(MONTHLY,))
+    near = [dong("A", [monthly(1_000, 50)])]  # 40 → 45 → 50만원에서 1곳
+    assert relax_suggestions(near, c) == [
+        RelaxSuggestion("conditions.budget.monthlyRentMaxKrw", 500_000, 1)
+    ]
+    far = [dong("A", [monthly(1_000, 61)])]  # 상한 60만원(1.5배)을 넘는다
+    assert relax_suggestions(far, c) == []
+
+
+def test_deposit_relax_steps_by_10m_up_to_150_percent():
+    c = cond(deposit_krw=100_000_000)
+    near = [dong("A", [jeonse(12_000)])]  # 1억 → 1.1억 → 1.2억에서 1곳
+    assert relax_suggestions(near, c) == [
+        RelaxSuggestion("conditions.budget.depositMaxKrw", 120_000_000, 1)
+    ]
+    far = [dong("A", [jeonse(15_001)])]  # 상한 1.5억을 넘는다
+    assert relax_suggestions(far, c) == []
+
+
+def test_relax_order_and_max_three():
+    # 통근·면적·유형·보증금 네 가지 모두 풀면 나오는 동을 하나씩 둔다
+    cands = [
+        dong("A", [jeonse(5_000, building=OFFICETEL)], commute=70),  # 통근만 걸림
+        dong("B", [jeonse(5_000, building=OFFICETEL, area=A40_60)]),  # 면적만
+        dong("C", [jeonse(5_000, building=DETACHED)]),  # 유형만
+        dong("D", [jeonse(10_500, building=OFFICETEL)]),  # 보증금만
+    ]
+    got = relax_suggestions(cands, cond(buildings=(OFFICETEL,)))
+    assert [s.path for s in got] == [
+        "conditions.commute.maxMinutes",
+        "conditions.housing.areaBands",
+        "conditions.housing.buildingTypes",
+    ]
+
+
+def test_rank_regions_adds_relax_suggestions_only_when_empty():
+    cands = [dong("A", [jeonse(5_000)], commute=65)]
+    empty = rank_regions(cands, cond(max_commute=60), RATE)
+    assert empty.candidate_count == 0
+    assert empty.relax_suggestions == [RelaxSuggestion("conditions.commute.maxMinutes", 70, 1)]
+    found = rank_regions(cands, cond(max_commute=70), RATE)
+    assert found.relax_suggestions == []

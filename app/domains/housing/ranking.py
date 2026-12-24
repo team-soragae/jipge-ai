@@ -1,8 +1,8 @@
 """추천 순위 계산. (ai #41, 담당: 혜빈)
 
 조건에 맞는 동을 거르고, 점수를 매겨 상위 5개를 고른다. DB·Valkey 없이 계산만 한다.
-동별 시세·통근 시간·생활 지표는 부르는 쪽이 넣어 준다(진짜 데이터 연결은 service).
-규칙은 지역추천 설계서 5.1~5.4절을 따른다.
+동별 시세·통근 시간·생활 지표는 부르는 쪽(service)이 넣어 준다.
+규칙은 지역추천 설계서 5.1~5.6절을 따른다.
 
 순서
 1. 예산: 고른 주택 유형 × 면적 × 거래 유형 조합 중 하나라도 예산에 맞으면 통과 (5.1)
@@ -14,8 +14,12 @@
    - 동의 비용은 거래 유형마다 대표 조합(5.5)을 고르고, 그중 더 낮은 값
 4. 가중치: 순위합. 3개면 3:2:1, 2개면 2:1, 1개면 1. 고르지 않은 요소는 0 (5.3)
    - 아무것도 고르지 않으면 통근 → 비용
+   - 고른 생활 요소(안전·편의시설·공원) 점수가 없는 후보가 있으면 그 요소는 빼고 다시 나눈다.
+     뺀 요소는 missing_factors로 알려 준다 (12/24 혜빈 결정)
 5. 총점 = Σ 백분위 × 가중치. 높은 순으로 5개.
    동점이면 1순위 → 2순위 → 3순위 요소 점수 → 법정동 코드 순 (5.4)
+6. 카드에 붙일 값: 거래 유형별 대표 시세, 강점(고른 요소 중 백분위 50 이상, 높은 순 2개) (5.5)
+7. 후보가 0개면 조건을 하나씩 풀어 보고 완화 제안을 최대 3개 만든다 (5.6)
 
 점수와 가중치는 분수(Fraction)로 계산한다. 소수 오차로 동점이 갈리지 않게 하려는 것이다.
 예: 1/3을 소수로 바꾸면 0.333…에서 잘려서, 수학적으로 같은 두 총점이 아주 조금 다르게 나올 수 있다.
@@ -23,7 +27,7 @@
 """
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from fractions import Fraction
 
@@ -32,6 +36,9 @@ from app.domains.housing.models import AreaBand, BuildingType, PriceLevel, RentT
 TOP_N = 5  # 추천 개수 (REQ-029)
 MAX_PRIORITIES = 3  # 우선순위는 최대 3개 (Tool 명세 4절)
 MANWON = 10_000  # 시세는 만원 단위로 저장돼 있다. 예산(원)과 비교할 때 곱한다
+MAX_STRENGTHS = 2  # 강점은 최대 2개 (설계서 5.5)
+STRENGTH_MIN_PERCENTILE = 50  # 후보 안 백분위가 이 값 이상이어야 강점
+MAX_RELAX_SUGGESTIONS = 3  # 완화 제안은 최대 3개 (설계서 5.6)
 
 
 class HousingPriority(StrEnum):
@@ -46,6 +53,8 @@ class HousingPriority(StrEnum):
 
 # 아무것도 고르지 않았을 때. 직장·예산은 필수 입력이라 누구나 신경 쓰는 조건이다 (5.3)
 DEFAULT_PRIORITIES = (HousingPriority.COMMUTE, HousingPriority.COST)
+# 467개 동 기준 점수(region_dongs.factor_scores)에서 읽는 생활 요소
+LIFE_FACTORS = (HousingPriority.SAFETY, HousingPriority.CONVENIENCE, HousingPriority.PARK)
 
 
 # ---------- 입력·출력 모양 ----------
@@ -77,7 +86,9 @@ class Candidate:
     bjd_code: str  # 법정동 코드 10자리
     prices: Sequence[PriceRow]  # 이 동의 모든 조합 시세
     commute_minutes: int | None  # 예상 통근 시간(분). 대중교통으로 갈 수 없으면 None
-    factor_scores: dict[str, float]  # 생활 지표 {"SAFETY": 72.5, ...}, 467개 동 기준 0~100
+    factor_scores: dict[
+        str, float
+    ]  # 생활 지표 {"SAFETY": 72.5, ...}, 467개 동 기준 0~100. 없는 키도 있다
 
 
 @dataclass(frozen=True)
@@ -100,20 +111,38 @@ class RankedRegion:
     rank: int  # 1~5
     bjd_code: str
     commute_minutes: int
-    total_score: Fraction  # 총점 (내부용, 카드에 넣지 않는다)
+    total_score: Fraction  # 총점 (내부용, Tool 결과·카드에 넣지 않는다)
     percentiles: dict[HousingPriority, Fraction]  # 고른 요소별 백분위 (내부용, 강점 고르기에 쓴다)
-    fitting_prices: list[PriceRow]  # 예산을 통과한 조합 (대표 시세·전세·월세 추천에 쓴다)
+    fitting_prices: list[PriceRow]  # 예산을 통과한 조합 (전세·월세 추천 #42에 쓴다)
+    representative_prices: list[PriceRow]  # 거래 유형마다 대표 조합 1개, 전세 → 월세 순 (5.5)
+    strengths: list[HousingPriority]  # 강점 요소, 최대 2개 (5.5)
+
+
+@dataclass(frozen=True)
+class RelaxSuggestion:
+    """결과 없음일 때 조건 하나를 바꾸면 몇 곳이 나오는지 (설계서 5.6, Tool 명세 6.2).
+
+    예: RelaxSuggestion("conditions.commute.maxMinutes", 50, 3) → "최대 통근 50분이면 3곳"
+    value는 state 형식 그대로다. 목록은 추가한 뒤의 전체 목록, 금액은 원.
+    제안 버튼이 이 값을 conditions.update로 그대로 보낸다.
+    """
+
+    path: str  # 바꿀 state 경로
+    value: int | list[str]
+    region_count: int  # 이 값으로 바꾸면 통과하는 동 수 (1 이상)
 
 
 @dataclass(frozen=True)
 class RankingResult:
     candidate_count: int  # 예산·통근 필터를 통과한 동 수. 0이면 완화 제안을 한다
-    priorities: list[HousingPriority]  # 실제 적용한 우선순위
+    priorities: list[HousingPriority]  # 실제 적용한 우선순위 (점수 없는 요소를 뺀 뒤)
     used_default_priorities: bool  # 기본값을 썼으면 assumptions에 남긴다
     weights: dict[HousingPriority, Fraction]  # 실제 가중치 (applied_weights)
     # 리스트 기본값은 field(default_factory=list)로 만든다.
     # 그냥 []로 두면 모든 결과가 리스트 하나를 같이 쓴다
+    missing_factors: list[HousingPriority] = field(default_factory=list)  # 점수가 없어 뺀 요소
     regions: list[RankedRegion] = field(default_factory=list)
+    relax_suggestions: list[RelaxSuggestion] = field(default_factory=list)  # 후보 0개일 때만
 
 
 # ---------- 1. 예산 (설계서 5.1) ----------
@@ -147,6 +176,24 @@ def fitting_prices(candidate: Candidate, cond: Conditions) -> list[PriceRow]:
         and p.area_band in cond.area_bands  # 고른 면적인지
         and fits_budget(p, cond)  # 예산 안인지
     ]
+
+
+def passes(candidate: Candidate, cond: Conditions) -> list[PriceRow] | None:
+    """통근과 예산을 둘 다 통과하면 예산에 맞는 조합 목록, 아니면 None.
+
+    통근을 먼저 본다. 갈 수 없거나(None) 최대 통근을 넘으면 예산은 볼 필요가 없다.
+    순위 계산과 완화 제안(같은 필터를 조건만 바꿔 다시 센다)이 함께 쓴다.
+    """
+    minutes = candidate.commute_minutes
+    if minutes is None or minutes > cond.max_commute_minutes:
+        return None
+    fits = fitting_prices(candidate, cond)
+    return fits or None  # 맞는 조합이 하나도 없으면(빈 목록) 탈락
+
+
+def count_passing(candidates: Sequence[Candidate], cond: Conditions) -> int:
+    """조건을 통과하는 동 수."""
+    return sum(1 for c in candidates if passes(c, cond) is not None)
 
 
 # ---------- 3. 점수 (설계서 5.2) ----------
@@ -185,18 +232,30 @@ def representative(prices: Sequence[PriceRow], base_rate_pct: Fraction) -> Price
     )
 
 
+def representatives_by_rent_type(
+    prices: Sequence[PriceRow], base_rate_pct: Fraction
+) -> list[PriceRow]:
+    """거래 유형마다 대표 조합 1개 (전세 → 월세 순). 예산을 통과한 조합이 없는 유형은 빠진다.
+
+    거래 유형을 하나만 골랐으면 그 유형 하나만 나온다(Tool 명세 6.1 market_prices).
+    TODO(#42): 전세·월세가 둘 다 통과한 같은 유형·면적 조합이 있으면 그 조합을 쓴다(설계서 6).
+    """
+    result = []
+    for rent_type in RentType:  # 전세, 월세 순서로
+        rows = [p for p in prices if p.rent_type == rent_type]
+        if rows:  # 그 거래 유형에 예산을 통과한 조합이 있을 때만
+            result.append(representative(rows, base_rate_pct))
+    return result
+
+
 def dong_cost_krw(prices: Sequence[PriceRow], base_rate_pct: Fraction) -> Fraction:
     """동의 비용 값. 거래 유형마다 대표 조합을 고르고 더 낮은 월 환산 주거비를 쓴다.
 
     전세·월세를 둘 다 골랐고 둘 다 예산에 맞으면, 사용자에게 더 유리한 쪽으로 비교한다.
-    TODO(#42): 같은 유형·면적 조합끼리 비교하는 규칙(설계서 6)이 붙으면 대표 조합이 바뀔 수 있다.
+    카드에 보여 주는 대표 시세와 같은 조합으로 계산해서, 순위와 카드가 어긋나지 않는다.
     """
-    costs = []
-    for rent_type in RentType:  # 전세, 월세 순서로
-        rows = [p for p in prices if p.rent_type == rent_type]
-        if rows:  # 그 거래 유형에 예산을 통과한 조합이 있을 때만
-            costs.append(monthly_cost_krw(representative(rows, base_rate_pct), base_rate_pct))
-    return min(costs)
+    reps = representatives_by_rent_type(prices, base_rate_pct)
+    return min(monthly_cost_krw(p, base_rate_pct) for p in reps)
 
 
 def percentiles(values: dict[str, float | Fraction], higher_is_better: bool) -> dict[str, Fraction]:
@@ -263,6 +322,157 @@ def rank_sum_weights(priorities: Sequence[HousingPriority]) -> dict[HousingPrior
     return {p: Fraction(n - i, total) for i, p in enumerate(priorities)}
 
 
+def find_missing_factors(
+    priorities: Sequence[HousingPriority], candidates: Sequence[Candidate]
+) -> list[HousingPriority]:
+    """고른 생활 요소 중 후보 하나라도 점수가 없는 것.
+
+    점수가 없는 동이 섞이면 그 요소로는 후보를 공정하게 비교할 수 없어서, 요소를 통째로 뺀다.
+    (점수 없는 동만 50점으로 채우면 실제보다 좋거나 나쁘게 보일 수 있다)
+    통근·비용은 필터를 통과한 동이면 항상 값이 있어서 확인하지 않는다.
+    지금 데이터는 467개 동 모두 점수가 있어서, 데이터 갱신이 잘못됐을 때를 위한 대비다.
+    """
+    return [
+        p
+        for p in priorities
+        if p in LIFE_FACTORS and any(c.factor_scores.get(p.value) is None for c in candidates)
+    ]
+
+
+# ---------- 6. 강점 (설계서 5.5) ----------
+
+
+def pick_strengths(
+    priorities: Sequence[HousingPriority], scores: dict[HousingPriority, Fraction]
+) -> list[HousingPriority]:
+    """고른 요소 중 백분위 50 이상을 높은 순으로 최대 2개.
+
+    순위를 매긴 요소와 같은 요소로 이유를 보여 줘야 "왜 이 동이 1등인지"가 맞아떨어진다.
+    점수가 같으면 우선순위가 높은 요소가 먼저다 (sorted는 같은 값의 원래 순서를 지킨다).
+    """
+    good = [p for p in priorities if scores[p] >= STRENGTH_MIN_PERCENTILE]
+    return sorted(good, key=lambda p: -scores[p])[:MAX_STRENGTHS]
+
+
+# ---------- 7. 결과 없음 완화 제안 (설계서 5.6) ----------
+
+COMMUTE_STEP_MIN = 10  # 최대 통근 한 단계 +10분
+COMMUTE_LIMIT_MIN = 120  # 최대 120분 (Tool 입력 범위와 같다)
+RENT_STEP_KRW = 50_000  # 월세 상한 한 단계 +5만원
+DEPOSIT_STEP_KRW = 10_000_000  # 보증금 상한 한 단계 +1,000만원
+BUDGET_LIMIT_RATIO = Fraction(3, 2)  # 금액은 원래 상한의 +50%까지
+
+PATH_COMMUTE = "conditions.commute.maxMinutes"
+PATH_AREA = "conditions.housing.areaBands"
+PATH_BUILDING = "conditions.housing.buildingTypes"
+PATH_RENT = "conditions.budget.monthlyRentMaxKrw"
+PATH_DEPOSIT = "conditions.budget.depositMaxKrw"
+
+
+def _replace(cond: Conditions, **changes) -> Conditions:
+    """조건 하나만 바꾼 복사본. frozen이라 원본은 그대로 둔다."""
+    return replace(cond, **changes)
+
+
+def _first_amount_that_works(
+    candidates: Sequence[Candidate],
+    cond: Conditions,
+    field_name: str,
+    start: int,
+    step: int,
+    limit: int | Fraction,
+) -> tuple[int, int] | None:
+    """start + step부터 한 단계씩 올려 처음으로 1곳 이상 나오는 (값, 동 수). 끝까지 0곳이면 None."""
+    value = start + step
+    while value <= limit:
+        count = count_passing(candidates, _replace(cond, **{field_name: value}))
+        if count > 0:
+            return value, count  # 처음으로 나오는 값에서 멈춘다
+        value += step
+    return None
+
+
+def _neighbor_area_bands(chosen: Sequence[AreaBand]) -> list[AreaBand]:
+    """고른 면적 구간 바로 옆의 고르지 않은 구간. 예: [20㎡ 이하, 20~40㎡] → [40~60㎡]."""
+    order = list(AreaBand)  # UNDER_20, A20_40, A40_60, OVER_60 (작은 것부터)
+    result = []
+    for i, band in enumerate(order):
+        if band in chosen:
+            continue
+        left = order[i - 1] if i > 0 else None
+        right = order[i + 1] if i + 1 < len(order) else None
+        if left in chosen or right in chosen:
+            result.append(band)
+    return result
+
+
+def relax_suggestions(candidates: Sequence[Candidate], cond: Conditions) -> list[RelaxSuggestion]:
+    """조건을 하나씩만 풀어 보고, 처음으로 1곳 이상 나오는 값을 제안한다. 최대 3개.
+
+    순서: 통근 → 면적 → 주택 유형 → 월세 → 보증금. 예산은 가장 바꾸기 어려워 뒤에 둔다.
+    거래 유형(전세·월세)은 바꾸지 않는다(REQ-029).
+    끝까지 풀어도 0곳인 조건은 제안하지 않는다.
+    """
+    found: list[RelaxSuggestion] = []
+
+    # 1) 최대 통근: +10분씩, 120분까지
+    hit = _first_amount_that_works(
+        candidates,
+        cond,
+        "max_commute_minutes",
+        cond.max_commute_minutes,
+        COMMUTE_STEP_MIN,
+        COMMUTE_LIMIT_MIN,
+    )
+    if hit:
+        found.append(RelaxSuggestion(PATH_COMMUTE, hit[0], hit[1]))
+
+    # 2) 면적: 바로 옆 구간 1개 추가. 옆 구간이 둘이면 더 많이 나오는 쪽, 같으면 작은 면적 쪽
+    best_area: tuple[int, list[AreaBand]] | None = None
+    for band in _neighbor_area_bands(cond.area_bands):
+        bands = [b for b in AreaBand if b in cond.area_bands or b == band]  # 작은 것부터 정렬
+        count = count_passing(candidates, _replace(cond, area_bands=bands))
+        if count > 0 and (best_area is None or count > best_area[0]):
+            best_area = (count, bands)
+    if best_area:
+        found.append(RelaxSuggestion(PATH_AREA, [b.value for b in best_area[1]], best_area[0]))
+
+    # 3) 주택 유형: 고르지 않은 유형을 모두 추가 (이미 4종이면 건너뛴다)
+    if len(set(cond.building_types)) < len(BuildingType):
+        all_types = list(BuildingType)
+        count = count_passing(candidates, _replace(cond, building_types=all_types))
+        if count > 0:
+            found.append(RelaxSuggestion(PATH_BUILDING, [t.value for t in all_types], count))
+
+    # 4) 월세 상한: 월세를 골랐을 때만. +5만원씩, 원래 상한의 1.5배까지
+    rent = cond.max_monthly_rent_krw
+    if RentType.MONTHLY in cond.rent_types and rent is not None:
+        hit = _first_amount_that_works(
+            candidates,
+            cond,
+            "max_monthly_rent_krw",
+            rent,
+            RENT_STEP_KRW,
+            rent * BUDGET_LIMIT_RATIO,
+        )
+        if hit:
+            found.append(RelaxSuggestion(PATH_RENT, hit[0], hit[1]))
+
+    # 5) 보증금 상한: +1,000만원씩, 원래 상한의 1.5배까지
+    hit = _first_amount_that_works(
+        candidates,
+        cond,
+        "max_deposit_krw",
+        cond.max_deposit_krw,
+        DEPOSIT_STEP_KRW,
+        cond.max_deposit_krw * BUDGET_LIMIT_RATIO,
+    )
+    if hit:
+        found.append(RelaxSuggestion(PATH_DEPOSIT, hit[0], hit[1]))
+
+    return found[:MAX_RELAX_SUGGESTIONS]  # 앞 순서부터 3개
+
+
 # ---------- 전체 흐름 ----------
 
 
@@ -271,32 +481,41 @@ def rank_regions(
     cond: Conditions,
     base_rate_pct: Fraction,
 ) -> RankingResult:
-    """예산·통근으로 거르고 점수를 매겨 상위 5개를 고른다.
+    """예산·통근으로 거르고 점수를 매겨 상위 5개를 고른다. 0개면 완화 제안을 만든다.
 
+    candidates: 추천 대상 동 전부 (거래 0건 동은 뺀 상태). 완화 제안이 다시 세어 보려면
+        통근·예산을 통과하지 못한 동도 들어 있어야 한다.
     base_rate_pct: 정기예금 금리(%). base_rates의 최신 월 값 (월 환산 주거비에 쓴다)
     """
-    priorities, used_default = resolve_priorities(cond.priorities)
-    weights = rank_sum_weights(priorities)
+    chosen, used_default = resolve_priorities(cond.priorities)
 
     # 1·2. 예산과 통근으로 거르기
     # passed = {동 코드: (동, 예산을 통과한 조합들)}
     passed: dict[str, tuple[Candidate, list[PriceRow]]] = {}
     for c in candidates:
-        # 통근을 먼저 본다. 갈 수 없거나(None) 최대 통근을 넘으면 예산은 볼 필요가 없다
-        if c.commute_minutes is None or c.commute_minutes > cond.max_commute_minutes:
-            continue
-        fits = fitting_prices(c, cond)
-        if fits:  # 맞는 조합이 하나라도 있으면 통과
+        fits = passes(c, cond)
+        if fits is not None:
             passed[c.bjd_code] = (c, fits)
+
+    # 4. 점수 없는 생활 요소를 빼고 가중치를 정한다.
+    # 고른 요소가 모두 빠지면 기본 우선순위(통근 → 비용)로 돌아간다. 통근·비용은 항상 값이 있다
+    missing = find_missing_factors(chosen, [c for c, _ in passed.values()])
+    priorities = [p for p in chosen if p not in missing]
+    if not priorities:
+        priorities, used_default = list(DEFAULT_PRIORITIES), True
+    weights = rank_sum_weights(priorities)
 
     result = RankingResult(
         candidate_count=len(passed),
         priorities=priorities,
         used_default_priorities=used_default,
         weights=weights,
+        missing_factors=missing,
     )
     if not passed:
-        return result  # 후보 0개. 부르는 쪽이 완화 제안(설계서 5.6)을 계산한다
+        # 7. 후보 0개: 조건을 풀어 보고 제안한다
+        result.relax_suggestions.extend(relax_suggestions(candidates, cond))
+        return result
 
     # 3. 고른 요소만 백분위로 바꾼다 (고르지 않은 요소는 가중치가 0이라 계산하지 않는다)
     # scores = {요소: {동 코드: 백분위}}
@@ -309,8 +528,8 @@ def rank_regions(
             raw = {code: dong_cost_krw(fits, base_rate_pct) for code, (_, fits) in passed.items()}
             scores[p] = percentiles(raw, higher_is_better=False)  # 쌀수록 좋다
         else:
-            # 안전·편의시설·공원은 467개 동 기준 점수를 그대로 두고, 후보끼리 등수만 다시 매긴다
-            # TODO(#41 마무리): 점수가 없는 동 처리 (missing_factors). 지금은 KeyError가 난다
+            # 안전·편의시설·공원은 467개 동 기준 점수를 그대로 두고, 후보끼리 등수만 다시 매긴다.
+            # 점수가 없는 요소는 위에서 뺐으므로 여기서는 항상 값이 있다
             raw = {code: c.factor_scores[p.value] for code, (c, _) in passed.items()}
             scores[p] = percentiles(raw, higher_is_better=True)  # 높을수록 좋다
 
@@ -325,16 +544,21 @@ def rank_regions(
         return (-total_score(code), *by_priority, code)
 
     top = sorted(passed, key=sort_key)[:TOP_N]  # 앞에서 5개
+
+    # 6. 카드에 붙일 값
     for rank, code in enumerate(top, start=1):
         c, fits = passed[code]
+        region_scores = {p: scores[p][code] for p in priorities}
         result.regions.append(
             RankedRegion(
                 rank=rank,
                 bjd_code=code,
                 commute_minutes=c.commute_minutes,
                 total_score=total_score(code),
-                percentiles={p: scores[p][code] for p in priorities},
+                percentiles=region_scores,
                 fitting_prices=fits,
+                representative_prices=representatives_by_rent_type(fits, base_rate_pct),
+                strengths=pick_strengths(priorities, region_scores),
             )
         )
     return result
