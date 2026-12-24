@@ -10,25 +10,23 @@ POST로 실행을 접수하고(202), 실행 이벤트(status → done {resultId}
 - Spring 턴 접수 같은 "실행 접수" 내부 API가 없어서 runId는 FastAPI가 만든다.
 
 M1 진행: 목업 결과를 Spring runs/complete로 저장하고 done {resultId}까지 보낸다.
-실제 Tool 호출(Tool Adapter)과 JWT 검증은 아직 없다.
+실제 Tool 호출(Tool Adapter)은 아직 없다. 세션 JWT는 JWKS로 검증한다(auth.verify_session_jwt).
 """
 
-import base64
-import binascii
-import json
 import logging
 from collections.abc import AsyncIterator
 from typing import Any, Literal
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from ulid import ULID
 
 from app.api.agent import CamelModel
+from app.api.auth import LoginRequiredError, verify_session_jwt
 from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
 from app.clients import spring
 from app.clients.valkey import get_valkey
-from app.core.exceptions import ExternalAPIError, JipgeError, NotFoundError
+from app.core.exceptions import ExternalAPIError, NotFoundError
 from app.tools.mock_results import load_mock_result
 
 router = APIRouter(tags=["runs"])
@@ -49,14 +47,6 @@ TAB_TOOLS: dict[str, str] = {
 }
 
 
-class LoginRequiredError(JipgeError):
-    """로그인 쿠키가 없거나 읽을 수 없다. 문구는 API 명세 v2.0 오류 코드 표."""
-
-    status_code = status.HTTP_401_UNAUTHORIZED
-    code = "LOGIN_REQUIRED"
-    message = "로그인 후 이용할 수 있습니다."
-
-
 class CreateRunRequest(CamelModel):
     """탭 실행 요청. JSON은 clientRunId·input·isWhatIf."""
 
@@ -73,25 +63,16 @@ class CreateRunResponse(CamelModel):
     events_url: str
 
 
-def subject_from_jwt(jwt: str | None) -> dict[str, str]:
-    """쿠키의 세션 JWT에서 회원 ID(sub)를 꺼내 runs/complete의 subject로 만든다.
+async def subject_from_jwt(token: str | None) -> dict[str, str]:
+    """쿠키의 세션 JWT를 검증하고 회원 ID(sub)로 runs/complete의 subject를 만든다.
 
+    쿠키 없음 → 401 LOGIN_REQUIRED, 검증 실패 → 401 SESSION_EXPIRED, JWKS 못 받음 → 503.
     [확인] Spring runs/complete는 MEMBER만 받는다(backend #12 전). 명세상 탭 실행은 비회원도 쓴다.
     """
-    # TODO(배포 전 필수): JWKS 서명·iss·aud·exp·sid 세션 검증 (backend SessionTokenService 주석)
-    #   M1(12/21 결정)은 서명을 확인하지 않고 읽기만 한다. Spring도 M1은 subject를 그대로 믿는다.
-    if not jwt:
+    if not token:
         raise LoginRequiredError()
-    try:
-        _, payload, _ = jwt.split(".")  # 헤더.클레임.서명
-        padded = payload + "=" * (-len(payload) % 4)  # JWT는 base64 끝의 "="를 뺀다
-        claims = json.loads(base64.urlsafe_b64decode(padded))
-        member_id = str(claims["sub"])
-    # 조각 수가 틀림(ValueError), base64 오류(binascii.Error), JSON 오류(ValueError의 자식),
-    # sub 없음(KeyError), claims가 dict가 아님(TypeError). JWT 값은 로그에 남기지 않는다
-    except (ValueError, binascii.Error, KeyError, TypeError) as exc:
-        raise LoginRequiredError() from exc
-    return {"type": "MEMBER", "id": member_id}
+    claims = await verify_session_jwt(token)  # sub는 필수 클레임이라 여기서 없을 수 없다
+    return {"type": "MEMBER", "id": str(claims["sub"])}
 
 
 async def _run_tool(key: str, tool: str, body: CreateRunRequest, subject: dict[str, str]) -> None:
@@ -175,8 +156,8 @@ async def create_run(
 ) -> CreateRunResponse:
     """탭 실행을 접수하고 실행 이벤트를 받을 주소를 돌려준다. 로그인 쿠키가 없으면 401."""
     # Stream을 만들기 전에 사용자를 확인한다. 401이면 run:* 키가 생기지 않는다
-    jwt = request.cookies.get(spring.get_spring_settings().session_cookie_name)
-    subject = subject_from_jwt(jwt)
+    token = request.cookies.get(spring.get_spring_settings().session_cookie_name)
+    subject = await subject_from_jwt(token)
 
     run_id, key = await start_run("결과를 계산하고 있어요")
     background_tasks.add_task(_run_tool, key, tool, body, subject)
