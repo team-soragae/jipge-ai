@@ -17,6 +17,7 @@ Task는 LLM이 선택하는 사용자 작업 단위이고, Tool은 담당자가 
 | `SIMULATE_ELIGIBILITY` | `policy_ids`, `overrides` | `policy_judge_eligibility` | 기준 조건 또는 이전 판정 | 아니요 | 변경 안 함 |
 | `FIND_NOTICES` | `district_codes` | `policy_search_notices` | 없음, 비면 서울 전체 | 아니요 | 변경 안 함 |
 | `SEARCH_NOTICE_TEXT` | `question`, `policy_ids` | `policy_search_notices` | 없음 | 아니요 | 변경 안 함 |
+| `START_RISK_ANALYSIS` | 없음 | 없음. 입력 카드(RiskReviewCard)만 보낸다 | 없음 | 예 | 변경 안 함 |
 | `ASK_RISK_REPORT` | `result_id`, `question` | `contract_get_report` + `contract_search_law` (병렬) | `result_id` | 예 | 변경 안 함 |
 
 ### P1 후보
@@ -31,7 +32,8 @@ Task는 LLM이 선택하는 사용자 작업 단위이고, Tool은 담당자가 
 - 이미 있는 결과로 답할 수 있으면 Tool을 다시 실행하지 않는다.
 - 사용자가 실제 조건을 바꾸는 요청과 What-if를 구분한다.
 - 공고 근거 자유 질문은 `SEARCH_NOTICE_TEXT`, 정책 판정은 `JUDGE_ELIGIBILITY`다.
-- 위험분석 실행은 Task가 아니다. 업로드·검토·실행 버튼 흐름을 따른다.
+- 위험분석 실행은 Task가 아니다. 업로드·검토·실행 버튼 흐름을 따른다(REQ-042).
+- 위험분석을 하고 싶다는 요청은 `START_RISK_ANALYSIS`로 입력 카드만 보낸다. Tool을 실행하지 않고 분석을 시작하지도 않는다. 회원 전용이라 비회원에게는 카드 대신 로그인 안내를 보낸다(OCR·위험분석 설계서 2.2·2.5절).
 - 위험분석 보고서 질문은 보고서 조회와 법령 검색을 항상 병렬 실행한다. 법령 원문 문단이 없으면 근거를 지어내지 않고 찾지 못했다고 안내한다.
 - 지역추천 뒤 공고 요청이 함께 있으면 `RECOMMEND_REGIONS → FIND_NOTICES`로 의존 관계를 만든다.
 
