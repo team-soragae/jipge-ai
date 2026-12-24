@@ -77,6 +77,12 @@ class PriceRow:
     sample_count: int  # 계산에 쓴 거래 수
     deposit_manwon: int  # 보증금 중앙값(만원)
     rent_manwon: int = 0  # 월세 중앙값(만원). 전세는 0
+    # 25~75 백분위(만원). 구 추정(GU)일 때 카드에 "추정 범위"로 보여 준다 (REQ-027).
+    # 순위에는 쓰지 않는다
+    p25_deposit_manwon: int | None = None
+    p75_deposit_manwon: int | None = None
+    p25_rent_manwon: int | None = None
+    p75_rent_manwon: int | None = None
 
 
 @dataclass(frozen=True)
