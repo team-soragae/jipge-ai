@@ -1,0 +1,202 @@
+# 정책 판정 규칙 policy-rules-2026.1 (ai #50, 담당: 용현)
+#
+# 기준: jipge-docs design/집게-정책-판정-설계서-v1.0.md 2~6절.
+# 기준값·근거 쪽수를 바꾸면 이 파일을 고치지 말고 개정 번호를 올린 새 파일을 만든다(설계서 5절, D-32).
+# 저장된 결과는 생성 당시 rule_version으로 다시 설명할 수 있어야 하므로 이전 파일은 지우지 않는다.
+#
+# 금액은 원 단위 정수, 소득은 원/월이다.
+# source는 근거 문서 ID와 인쇄 쪽 번호(page) 또는 FAQ 문항(article)이다.
+
+rule_version: policy-rules-2026.1
+base_year: 2026 # 기준 연도. 출생연도 범위는 이 연도에 고정한다(설계서 4.1절)
+median_income_year: 2026 # 기준 중위소득 연도
+effective_from: 2026-12-18 # 이 규칙 묶음을 만든 날(설계서 v1.0 작성일)
+
+sources:
+  SRC_MOLIT_2026:
+    title: 청년월세 지원사업 매뉴얼(2026.3)
+    publisher: 국토교통부
+    url: https://www.bokjiro.go.kr
+    as_of_date: 2026-03-01 # 발행 2026.3 (일자 표기 없음)
+  SRC_SEOUL_2026:
+    title: 서울특별시 공고 제2026-1440호 2026년 서울시 청년월세지원 모집 공고
+    publisher: 서울특별시
+    url: https://housing.seoul.go.kr
+    as_of_date: 2026-04-30
+  SRC_SEOUL_FAQ_2026:
+    title: 2026년 서울시 청년월세지원 FAQ
+    publisher: 서울특별시
+    url: https://housing.seoul.go.kr
+    as_of_date: null
+
+# 2026년 기준 중위소득 (원/월). 키는 비율(%), 그 안의 키는 가구원 수.
+# 원문 표가 있는 칸만 적는다. 없는 칸은 100% 값 × 비율을 원 단위 반올림한다(설계서 4.2절).
+median_income:
+  extra_per_person_100: 959198 # 8인 이상 100%: 7인 값에 1인마다 더한다(국 p.67, 서 p.5)
+  table:
+    100: { 1: 2564238, 2: 4199292, 3: 5359036, 4: 6494738, 5: 7556719, 6: 8555952, 7: 9515150 }
+    48: { 1: 1230834, 2: 2015660, 3: 2572337, 4: 3117474, 5: 3627225, 6: 4106857, 7: 4567272 }
+    60: { 1: 1538543, 2: 2519575, 3: 3215422, 4: 3896843, 5: 4534031, 6: 5133571 }
+    150: { 1: 3846357, 2: 6298938, 3: 8038554, 4: 9742107, 5: 11335079, 6: 12833928, 7: 14272725 }
+  sources:
+    - { source_id: SRC_MOLIT_2026, page: 67 }
+    - { source_id: SRC_SEOUL_2026, page: 5 }
+
+policies:
+  MOLIT_YOUTH_MONTHLY_RENT:
+    name: 국토부 청년월세 지원
+    apply:
+      apply_url: https://www.bokjiro.go.kr
+      application_status: CLOSED
+      period_text: 2026.3.30~5.29 (마감)
+    birth_year: { min: 1991, max: 2007 }
+    income_deduction_rate: "0.3" # 근로·사업소득 30% 공제 → 소득평가액(설계서 4.2절)
+    income_max_pct: 60
+    asset_max_krw: 122000000
+    origin_household:
+      exempt_age: 30 # 기준일에 만 30세 이상이면 면제 ①
+      local_approval_min_pct: 50 # 청년가구 소득평가액이 중위 50% 이상이면 면제 ④ 가능(시·군·구청장 인정)
+      income_max_pct: 100
+      asset_max_krw: 470000000
+    benefit:
+      monthly_max_krw: 200000
+      max_months: 24
+      calculation_code: MOLIT_RENT_SUPPORT_V1
+    duplicate_current_programs: # 지금 받는 중이면 FAIL
+      - MOLIT_YOUTH_MONTHLY_RENT
+      - SEOUL_YOUTH_MONTHLY_RENT
+      - DISTRICT_YOUTH_MONTHLY_RENT
+    duplicate_past_programs: # 받은 적 있으면 FAIL
+      - MOLIT_YOUTH_MONTHLY_RENT_SPECIAL_24
+    conditions:
+      AGE:
+        criterion_text: 1991~2007년생(19~34세)
+        source: { source_id: SRC_MOLIT_2026, page: 27 }
+      LIVING_INDEPENDENTLY:
+        criterion_text: 부모와 따로 거주
+        source: { source_id: SRC_MOLIT_2026, page: 30 }
+      TENURE:
+        criterion_text: 월세(반전세 포함) 거주, 전세 제외
+        source: { source_id: SRC_MOLIT_2026, page: 27 }
+      PUBLIC_RENTAL:
+        criterion_text: 공공임대주택 거주자 제외(공공지원민간임대는 가능)
+        source: { source_id: SRC_MOLIT_2026, page: 30 }
+      LANDLORD_RELATION:
+        criterion_text: 임대인이 부모 등 2촌 이내 혈족이 아님
+        source: { source_id: SRC_MOLIT_2026, page: 30 }
+      CONTRACT_HOLDER:
+        criterion_text: 본인 명의 계약(2촌 이내 친족 명의는 거주 입증 시 가능)
+        source: { source_id: SRC_MOLIT_2026, page: 30 }
+      HOME_OWNERSHIP:
+        criterion_text: 청년가구 전원 무주택
+        source: { source_id: SRC_MOLIT_2026, page: 30 }
+      INCOME:
+        criterion_text: 청년가구 소득평가액 기준 중위소득 60% 이하
+        source: { source_id: SRC_MOLIT_2026, page: 52 }
+      ASSET:
+        criterion_text: 청년가구 재산 1억 2,200만 원 이하
+        source: { source_id: SRC_MOLIT_2026, page: 52 }
+      ORIGIN_HOUSEHOLD:
+        criterion_text: 원가구 기준 중위소득 100% 이하, 재산 4.7억 원 이하(면제 대상 제외)
+        source: { source_id: SRC_MOLIT_2026, page: 33 }
+      DUPLICATE_BENEFIT:
+        criterion_text: 다른 청년 월세 지원을 받는 중이 아님
+        source: { source_id: SRC_MOLIT_2026, page: 30 }
+
+  SEOUL_YOUTH_MONTHLY_RENT:
+    name: 서울시 청년월세 지원
+    apply:
+      apply_url: https://housing.seoul.go.kr
+      application_status: CLOSED
+      period_text: 2026.5.6~5.19 (마감)
+    birth_year: { min: 1986, max: 2007 }
+    military_extension: # 의무복무 개월 수 하한 → 허용 출생연도 하한(설계서 4.6절)
+      - { min_months: 24, birth_year_min: 1983 }
+      - { min_months: 12, birth_year_min: 1984 }
+      - { min_months: 1, birth_year_min: 1985 }
+    sido_code_prefix: "11"
+    rent_limit:
+      deposit_max_krw: 80000000
+      rent_max_krw: 600000
+      conversion_rate: "0.045" # 보증금 환산율(연)
+      converted_max_krw: 900000
+      truncate_unit_krw: 1000 # 환산 합계 천 원 단위 절사
+    income_min_pct: 48 # 초과해야 PASS
+    income_max_pct: 150 # 이하여야 PASS
+    asset_max_krw: 130000000
+    car_value_max_krw: 25000000 # 미만이어야 PASS
+    benefit:
+      monthly_max_krw: 200000
+      max_months: 12
+      calculation_code: SEOUL_RENT_SUPPORT_V1
+    duplicate_current_programs:
+      - MOLIT_YOUTH_MONTHLY_RENT
+      - DISTRICT_YOUTH_MONTHLY_RENT
+      - SEOUL_YOUTH_ALLOWANCE
+      - SELF_RELIANCE_YOUTH_RENT
+    duplicate_past_programs: # 생애 1회
+      - SEOUL_YOUTH_MONTHLY_RENT
+    conditions:
+      AGE:
+        criterion_text: 1986~2007년생(19~39세), 제대군인은 복무기간만큼 연장
+        source: { source_id: SRC_SEOUL_2026, page: 4 }
+      RESIDENCE_REGION:
+        criterion_text: 서울시에 있는 주택에 임차해 거주
+        source: { source_id: SRC_SEOUL_2026, page: 3 }
+      LIVING_INDEPENDENTLY:
+        criterion_text: 부모와 따로 거주
+        source: { source_id: SRC_SEOUL_2026, page: 3 }
+      HOUSEHOLD_TYPE:
+        criterion_text: 1인 가구, 신혼부부(무자녀), 한부모 중 하나
+        source: { source_id: SRC_SEOUL_2026, page: 3 }
+      TENURE:
+        criterion_text: 월세(무보증 월세 포함) 거주, 전세 제외
+        source: { source_id: SRC_SEOUL_2026, page: 4 }
+      PUBLIC_RENTAL:
+        criterion_text: 공공임대주택 거주자 제외(공공지원민간임대는 가능)
+        source: { source_id: SRC_SEOUL_2026, page: 6 }
+      RENT_LIMIT:
+        criterion_text: 보증금 8천만 원 이하이면서 월세 60만 원 이하(환산 합계 90만 원 이하 가능)
+        source: { source_id: SRC_SEOUL_2026, page: 4 }
+      LANDLORD_RELATION:
+        criterion_text: 임대인이 부모·배우자가 아님
+        source: { source_id: SRC_SEOUL_2026, page: 6 }
+      CONTRACT_HOLDER:
+        criterion_text: 본인 명의 계약
+        source: { source_id: SRC_SEOUL_2026, page: 3 }
+      HOME_OWNERSHIP:
+        criterion_text: 본인 무주택(주거용 오피스텔 소유 제외)
+        source: { source_id: SRC_SEOUL_2026, page: 6 }
+      INCOME:
+        criterion_text: 기준 중위소득 48% 초과 150% 이하
+        source: { source_id: SRC_SEOUL_2026, page: 5 }
+      ASSET:
+        criterion_text: 본인 일반재산(차량 포함) 1억 3,000만 원 이하
+        source: { source_id: SRC_SEOUL_2026, page: 6 }
+      CAR_VALUE:
+        criterion_text: 차량시가표준액 2,500만 원 미만
+        source: { source_id: SRC_SEOUL_2026, page: 6 }
+      BASIC_LIVELIHOOD:
+        criterion_text: 기초생활수급자(생계·의료·주거급여) 아님
+        source: { source_id: SRC_SEOUL_2026, page: 6 }
+      DUPLICATE_BENEFIT:
+        criterion_text: 다른 청년 월세 지원을 받는 중이 아니고, 서울시 청년월세를 받은 적 없음
+        source: { source_id: SRC_SEOUL_2026, page: 6 }
+
+# PolicyNotice 문구(설계서 6절). LLM이 만들지 않고 여기서만 가져온다.
+# severity는 설계서에 없어 정했다: 동시 수혜 불가만 WARNING, 나머지 INFO.
+notices:
+  RULE_YEAR_2026: { severity: INFO, message: 2026년 기준 판정이에요. 2027년 공고에서 기준이 바뀔 수 있어요. }
+  SEOUL_LOTTERY: { severity: INFO, message: 자격을 충족해도 선정 인원보다 신청자가 많으면 추첨으로 정해요. }
+  NO_CONCURRENT_MOLIT_SEOUL: { severity: WARNING, message: 국토부 청년월세와 서울시 청년월세는 동시에 받을 수 없어요. }
+  ORIGIN_EXEMPTION_LOCAL_APPROVAL: { severity: INFO, message: 부모와 생계를 달리한다고 시·군·구청이 인정하면 부모 소득을 보지 않아요. 부모 소득·재산을 알려 주면 바로 판정할 수 있어요. }
+  MOLIT_INCOME_ESTIMATE: { severity: INFO, message: 근로·사업소득의 30%를 뺀 추정치로 판정했어요. 실제 심사는 재산소득 등을 포함해요. }
+  SEOUL_INCOME_BELOW_MIN_SEE_MOLIT: { severity: INFO, message: 소득이 서울시 기준보다 낮으면 국토부 청년월세나 주거급여를 받을 수 있어요. }
+  CONTRACT_HOLDER_RELATIVE_PROOF: { severity: INFO, message: 가족 명의 계약은 전입신고·월세 이체 내역으로 실제 거주를 입증해야 해요. }
+  MILITARY_CERTIFICATE: { severity: INFO, message: 병적증명서나 병역사항이 적힌 주민등록초본을 내야 해요. }
+  SINGLE_PARENT_CERTIFICATE: { severity: INFO, message: 한부모가족 증명서를 내야 해요. }
+  ASSUMED_SINGLE_TENANT: { severity: INFO, message: 혼자 계약한 것으로 보고 계산했어요. 공동계약이면 분담액 기준으로 다시 판정해요. }
+  SELF_CHECK_RESIDENT_REGISTRATION: { severity: INFO, message: 계약한 집 주소로 전입신고가 되어 있어야 해요. }
+  SELF_CHECK_SUBLEASE_SHARED_ROOM: { severity: INFO, message: 방 하나에 여러 명이 사는 전대차는 대상이 아니에요(임대인과 따로 계약하면 가능). }
+  SELF_CHECK_FOREIGNER: { severity: INFO, message: 외국인·재외국민은 신청할 수 없어요. }
+  SELF_CHECK_CO_TENANT_ONE_APPLICANT: { severity: INFO, message: 같은 계약서로는 한 명만 신청할 수 있어요. }

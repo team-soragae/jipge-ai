@@ -7,7 +7,7 @@
 - 금액: 만원 단위 정수, 컬럼 이름 끝 `_manwon`
 - 일시: TIMESTAMPTZ (UTC 저장)
 - 값이 정해진 컬럼은 DB CHECK 제약으로 막고, 코드에서는 아래 StrEnum을 씁니다.
-  data_sync_logs.dataset은 통근 작업(#40)에서 값을 정하므로 CHECK를 두지 않습니다.
+  data_sync_logs.dataset은 정책·공고 배치도 값을 더하므로 CHECK를 두지 않습니다.
 
 모델을 추가·변경한 뒤: uv run alembic revision --autogenerate -m "<변경 내용>"
 """
@@ -65,6 +65,11 @@ class AreaBand(StrEnum):
 class RentType(StrEnum):
     JEONSE = "JEONSE"
     MONTHLY = "MONTHLY"
+
+
+class TransitMode(StrEnum):
+    SUBWAY = "SUBWAY"
+    BUS = "BUS"
 
 
 class TriggerType(StrEnum):
@@ -212,7 +217,7 @@ class DataSyncLog(Base):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
-    # RENT_TRADE, SALE_TRADE, BASE_RATE, NOTICE, REGION_FACTOR, POLICY_RULE (+ 통근은 #40에서)
+    # RENT_TRADE, SALE_TRADE, BASE_RATE, NOTICE, REGION_FACTOR, POLICY_RULE, TRANSIT_NETWORK
     dataset: Mapped[str] = mapped_column(String(30))
     trigger_type: Mapped[str] = mapped_column(String(10))
     status: Mapped[str] = mapped_column(String(10), server_default=text("'RUNNING'"))
@@ -222,3 +227,72 @@ class DataSyncLog(Base):
     message: Mapped[str | None] = mapped_column(String(500))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TransitLine(Base):
+    """통근 계산용 지하철·버스 노선. (테이블 정의서 21)
+
+    월 1회 transit_lines·transit_stops·transit_links를 한 트랜잭션에서 함께 바꿔 넣습니다.
+    """
+
+    __tablename__ = "transit_lines"
+    __table_args__ = (check_in("mode", TransitMode),)
+
+    # 지하철 "SUBWAY:2호선", 버스 "BUS:<노선 ID>"
+    line_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(10))
+    # 예: 2호선, 272
+    line_name: Mapped[str] = mapped_column(String(50))
+    # 배차간격(분). 버스만. 첫 대기 = 배차간격 ÷ 2, 없으면 3분
+    headway_min: Mapped[Decimal | None] = mapped_column(Numeric(4, 1))
+    collected_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class TransitStop(Base):
+    """통근 계산용 지하철역·버스 정류소. 서울 경계 안만 넣습니다. (테이블 정의서 22)"""
+
+    __tablename__ = "transit_stops"
+    __table_args__ = (check_in("mode", TransitMode),)
+
+    # 지하철 "SUBWAY:<역사마스터 지하철역ID>", 버스 "BUS:<정류소 ID>"
+    stop_id: Mapped[str] = mapped_column(String(20), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(10))
+    stop_name: Mapped[str] = mapped_column(String(50))
+    latitude: Mapped[Decimal] = mapped_column(Numeric(9, 6))
+    longitude: Mapped[Decimal] = mapped_column(Numeric(9, 6))
+
+
+class TransitLink(Base):
+    """노선 위에서 이웃한 두 역·정류소 사이 구간. 방향이 있습니다. (테이블 정의서 23)
+
+    지하철은 양방향 두 행을 넣습니다(6호선 응암 순환만 한 방향).
+    걷기·환승 구간은 저장하지 않고 통근을 계산할 때 좌표로 만듭니다.
+    """
+
+    __tablename__ = "transit_links"
+    __table_args__ = (
+        UniqueConstraint(
+            "line_id", "from_stop_id", "to_stop_id", name="uq_transit_links_line_from_to"
+        ),
+        # line_id FK는 위 UNIQUE의 첫 컬럼이라 따로 인덱스를 두지 않습니다.
+        Index("ix_transit_links_from_stop_id", "from_stop_id"),
+        Index("ix_transit_links_to_stop_id", "to_stop_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
+    line_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey(f"{DB_SCHEMA}.transit_lines.line_id")
+    )
+    from_stop_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey(f"{DB_SCHEMA}.transit_stops.stop_id")
+    )
+    to_stop_id: Mapped[str] = mapped_column(
+        String(20), ForeignKey(f"{DB_SCHEMA}.transit_stops.stop_id")
+    )
+    # 운행 시간(분). 정차 시간은 빼고, 계산할 때 30초씩 더합니다.
+    minutes: Mapped[Decimal] = mapped_column(Numeric(5, 2))
+    distance_m: Mapped[int | None] = mapped_column(Integer)
+    # TRUE면 거리 ÷ 평균 속도로 추정한 시간
+    is_estimated: Mapped[bool] = mapped_column(Boolean, server_default=text("false"))
