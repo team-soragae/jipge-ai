@@ -21,6 +21,8 @@ class HousingSettings(BaseSettings):
     data_go_kr_api_key: SecretStr | None = None
     # 한국은행 ECOS Open API 인증키. 기준 금리(정기예금 평균 금리)
     ecos_api_key: SecretStr | None = None
+    # 카카오 로컬 REST API 키. 직장 주소 → 좌표 (추천 통근 계산, ai #41)
+    kakao_rest_api_key: SecretStr | None = None
 
 
 @lru_cache
