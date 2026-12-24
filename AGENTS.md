@@ -36,7 +36,7 @@ uv run alembic upgrade head              # jipge_ai 스키마 마이그레이션
 ## 3. 구조 규칙
 
 - 의존 방향: `api → agent → tools(registry) → domains/* → core`.
-- Valkey는 진입점(`app/api`, `app/tools`, 배치 모듈)에서 `app.clients.valkey.get_valkey()`로 받아 도메인 함수에 `Redis` 인자로 넘긴다. 도메인 함수는 `get_valkey`를 직접 부르지 않는다. 키는 용도 접두사(`commute:` 등)로 시작하고, 여러 키를 지울 때는 `KEYS` 대신 `SCAN`을 쓴다.
+- Valkey는 진입점(`app/api`, `app/domains/*/router.py`, `app/tools`, 배치 모듈)에서 `app.clients.valkey.get_valkey()`로 받아 도메인 함수에 `Redis` 인자로 넘긴다. 도메인 함수는 `get_valkey`를 직접 부르지 않는다. 키는 용도 접두사(`commute:` 등)로 시작하고, 여러 키를 지울 때는 `KEYS` 대신 `SCAN`을 쓴다.
 - `app/domains/<A>`는 다른 도메인과 `app/agent`를 **import하지 않는다.** 도메인 간 연계는 Agent가 맡는다.
 - Agent는 도메인 기능을 `tools/registry`를 통해서만 호출한다. 도메인 판정 결과를 Agent가 바꾸지 않는다.
 - 라우터와 Tool Registry에는 3개 도메인이 이미 등록되어 있다. 공용 파일을 고치지 않고 자기 도메인 폴더 안에서 작업한다.
