@@ -1,9 +1,19 @@
 """주거지원 정책 검색 · 자격 판정 입출력 스키마. (담당: 용현)
 
-enum 값은 docs/tools/policy_judge_eligibility.md v0.2 3·4·6절과 같다.
+enum·필드 이름은 docs/tools/policy_judge_eligibility.md v0.2 3·4·6절과 같다.
+입력 필드는 모두 nullable이고 `None`은 "모름"이다(공통 계약 3절).
+모르는 값을 0, False, []로 바꾸지 않는다.
 """
 
+from datetime import date
 from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+
+# ---------------------------------------------------------------------------
+# enum
+# ---------------------------------------------------------------------------
 
 
 class PolicyId(StrEnum):
@@ -59,3 +69,291 @@ class ApplicationStatus(StrEnum):
 class NoticeSeverity(StrEnum):
     INFO = "INFO"
     WARNING = "WARNING"
+
+
+class MaritalStatus(StrEnum):
+    """혼인 상태 (명세 4.1절)."""
+
+    NEVER_MARRIED = "NEVER_MARRIED"
+    MARRIED = "MARRIED"
+    PREVIOUSLY_MARRIED = "PREVIOUSLY_MARRIED"
+
+
+class TenureType(StrEnum):
+    """임차 형태 (명세 4.3절). 반전세·무보증 월세는 MONTHLY_RENT."""
+
+    MONTHLY_RENT = "MONTHLY_RENT"
+    JEONSE = "JEONSE"
+
+
+class LandlordRelation(StrEnum):
+    """임대인과의 관계 (명세 4.3절)."""
+
+    NONE = "NONE"
+    PARENT = "PARENT"
+    SPOUSE = "SPOUSE"
+    OTHER_WITHIN_2ND_DEGREE = "OTHER_WITHIN_2ND_DEGREE"
+
+
+class ContractHolder(StrEnum):
+    """계약서상 임차인 (명세 4.3절)."""
+
+    SELF = "SELF"
+    RELATIVE_WITHIN_2ND_DEGREE = "RELATIVE_WITHIN_2ND_DEGREE"
+    OTHER = "OTHER"
+
+
+class ConditionOutcome(StrEnum):
+    """조건별 판정 (명세 6.2절 ConditionResult.result)."""
+
+    PASS = "PASS"
+    FAIL = "FAIL"
+    UNKNOWN = "UNKNOWN"
+
+
+class EligibilityStatus(StrEnum):
+    """정책별 상태 (명세 5절 3번)."""
+
+    ELIGIBLE = "ELIGIBLE"
+    INELIGIBLE = "INELIGIBLE"
+    NEED_MORE_INFO = "NEED_MORE_INFO"
+    NOT_SUPPORTED = "NOT_SUPPORTED"
+
+
+# ---------------------------------------------------------------------------
+# 입력 (명세 4절)
+# ---------------------------------------------------------------------------
+
+
+class _Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class PersonInput(_Input):
+    birth_date: date | None = None
+    lives_with_parents: bool | None = None
+    marital_status: MaritalStatus | None = None
+    has_children: bool | None = None
+    spouse_birth_date: date | None = None
+    military_service_months: int | None = Field(default=None, ge=0)  # 0은 해당 없음
+
+
+class HouseholdInput(_Input):
+    size: int | None = Field(default=None, ge=1)  # 청년가구 가구원 수(부모 제외)
+
+
+class IncomeInput(_Input):
+    household_monthly_krw: int | None = Field(default=None, ge=0)  # 국토부: 청년가구 세전 월소득
+    health_insurance_dependent: bool | None = None  # 서울
+    insured_household_size: int | None = Field(default=None, ge=1)  # 서울
+    insured_household_monthly_krw: int | None = Field(default=None, ge=0)  # 서울
+
+
+class OriginHouseholdInput(_Input):
+    size: int | None = Field(default=None, ge=1)
+    monthly_income_krw: int | None = Field(default=None, ge=0)
+    total_assets_krw: int | None = Field(default=None, ge=0)  # 부채 차감 후
+
+
+class AssetInput(_Input):
+    general_krw: int | None = Field(default=None, ge=0)  # 자동차 제외, 부채 미차감
+    car_value_krw: int | None = Field(default=None, ge=0)
+    deposit_loan_krw: int | None = Field(default=None, ge=0)  # 국토부 차감용
+    owns_home: bool | None = None  # 오피스텔 제외
+    owns_residential_officetel: bool | None = None  # 서울
+
+
+class LeaseInput(_Input):
+    sigungu_code: str | None = Field(default=None, pattern=r"^\d{5}$")
+    tenure_type: TenureType | None = None
+    is_public_rental: bool | None = None
+    deposit_krw: int | None = Field(default=None, ge=0)
+    monthly_rent_krw: int | None = Field(default=None, ge=0)  # 관리비 제외
+    maintenance_fee_krw: int | None = Field(default=None, ge=0)
+    co_tenant_count: int | None = Field(default=None, ge=1)
+    landlord_relation: LandlordRelation | None = None
+    contract_holder: ContractHolder | None = None
+
+
+class BenefitInput(_Input):
+    basic_livelihood_recipient: bool | None = None
+    housing_benefit_rent_krw: int | None = Field(default=None, ge=0)  # 국토부 차감
+    seoul_housing_voucher_krw: int | None = Field(default=None, ge=0)  # 서울 차감
+    current_programs: list[BenefitProgram] | None = None  # []은 "받는 사업 없음"
+    past_programs: list[BenefitProgram] | None = None
+
+
+class PolicyConditions(_Input):
+    """판정에 쓰는 사용자 조건 묶음. state `conditions.*`를 Tool Adapter가 옮겨 담는다."""
+
+    person: PersonInput = PersonInput()
+    household: HouseholdInput = HouseholdInput()
+    income: IncomeInput = IncomeInput()
+    origin_household: OriginHouseholdInput = OriginHouseholdInput()
+    asset: AssetInput = AssetInput()
+    lease: LeaseInput = LeaseInput()
+    benefit: BenefitInput = BenefitInput()
+
+
+# ---------------------------------------------------------------------------
+# 공통 모델 (공통 계약 6.1절과 필드를 똑같이 맞춘 임시 모델)
+# TODO(#51): 소민이 app/schemas/에 공통 모델을 만들면 그쪽 import로 바꾸고 아래 세 개는 지운다.
+# ---------------------------------------------------------------------------
+
+
+class _Out(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class SourceRef(_Out):
+    source_id: str | None = None
+    title: str
+    url: HttpUrl | None = None
+    as_of_date: date | None = None
+    page: int | None = Field(default=None, ge=1)
+    article: str | None = None
+    chunk_id: str | None = None
+
+
+class MissingField(_Out):
+    path: str
+    reason_code: str
+    required_by: list[str] = []
+
+
+class Assumption(_Out):
+    path: str
+    value: Any
+    reason_code: str
+
+
+# ---------------------------------------------------------------------------
+# 출력 (명세 6절)
+# ---------------------------------------------------------------------------
+
+
+class ConditionResult(_Out):
+    condition_id: ConditionId
+    result: ConditionOutcome
+    reason_code: str
+    required_paths: list[str]
+    criterion_text: str
+    safe_actual: str | None  # 비민감 표시값만. 소득·재산은 원값 대신 "기준 이하" 등
+    source: SourceRef
+
+
+class BenefitEstimate(_Out):
+    monthly_amount_krw: int
+    max_months: int
+    total_max_krw: int
+    deduction_krw: int
+    calculation_code: str
+
+
+class PolicyNotice(_Out):
+    code: str
+    severity: NoticeSeverity
+    safe_message: str
+
+
+class ApplyInfo(_Out):
+    apply_url: HttpUrl
+    application_status: ApplicationStatus
+    period_text: str
+
+
+class PolicyEligibility(_Out):
+    policy_id: PolicyId
+    policy_name: str
+    eligibility_status: EligibilityStatus
+    conditions: list[ConditionResult]
+    benefit: BenefitEstimate | None
+    notices: list[PolicyNotice]
+    apply: ApplyInfo | None  # NOT_SUPPORTED 정책은 규칙이 없어 None
+    rule_version: str
+    what_if_changes: list[Any] | None = None  # What-if는 ai #55
+
+
+class HousingCostComparison(_Out):
+    policy_id: PolicyId
+    before_monthly_krw: int
+    after_monthly_krw: int
+    monthly_support_krw: int
+    support_months: int
+    calculation_code: str
+    is_estimate: Literal[True] = True
+
+
+class PolicyJudgeData(_Out):
+    """ToolResult.data (명세 6.1절)."""
+
+    policies: list[PolicyEligibility]
+    cost_comparisons: list[HousingCostComparison]
+
+
+class PolicyJudgeOutcome(_Out):
+    """판정 엔진 결과. 공통 ToolResult가 생기면 service가 이 값을 그대로 옮겨 담는다."""
+
+    status: Literal["OK", "NEED_MORE_INFO"]
+    data: PolicyJudgeData
+    missing_fields: list[MissingField]
+    assumptions: list[Assumption]
+    evaluation_date: date
+    sources: list[SourceRef]
+    calculation_codes: list[str]
+    rule_version: str
+
+
+# ---------------------------------------------------------------------------
+# Tool 입력·출력 (명세 1·3·6절, 공통 계약 5·6절)
+# TODO(#51): 소민이 app/schemas/에 ExecutionContext·ToolWarning·ResultBasis·ToolResult를
+# 만들면 그쪽 import로 바꾸고 아래 임시 모델은 지운다. 필드는 공통 계약과 같다.
+# ---------------------------------------------------------------------------
+
+
+class ExecutionContext(_Input):
+    """Adapter가 주입하는 실행 컨텍스트 (공통 계약 5절). LLM 인자가 아니다."""
+
+    evaluation_date: date = Field(description="판정 기준일")
+    rule_version: str | None = Field(
+        default=None, description="정책 규칙 버전. 없으면 최신 버전을 쓴다"
+    )
+    data_version: str | None = Field(default=None, description="정책 판정은 쓰지 않는다")
+
+
+class PolicyJudgeRequest(PolicyConditions):
+    """`policy_judge_eligibility` 입력 (명세 3·4절)."""
+
+    policy_ids: list[PolicyId] | None = Field(
+        default=None, description="판정할 정책. 없으면 지원 정책 전체"
+    )
+    overrides: dict[str, Any] | None = Field(
+        default=None, description="What-if 가정값 (ai #55). 지금은 지원하지 않는다"
+    )
+    execution_context: ExecutionContext
+
+
+class ToolWarning(_Out):
+    code: str
+    severity: NoticeSeverity
+    message_key: str
+    safe_message: str
+
+
+class ResultBasis(_Out):
+    evaluation_date: date
+    sources: list[SourceRef] = []
+    calculation_codes: list[str] = []
+
+
+class PolicyJudgeResult(_Out):
+    """`ToolResult[PolicyJudgeData]` (공통 계약 6절, 명세 6절)."""
+
+    status: Literal["OK", "NEED_MORE_INFO"]
+    data: PolicyJudgeData
+    missing_fields: list[MissingField]
+    warnings: list[ToolWarning]
+    assumptions: list[Assumption]
+    basis: ResultBasis
+    rule_version: str
+    data_version: str | None
