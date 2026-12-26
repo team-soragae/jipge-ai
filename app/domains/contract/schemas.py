@@ -87,10 +87,9 @@ class DocumentResponse(_CamelModel):
 
 
 class AnalyzeRequest(_CamelModel):
-    """분석 진행 요청. JSON은 conversationId?·salePriceOverride? (둘 다 안 보내도 된다)."""
+    """분석 진행 요청. JSON은 conversationId? 하나 (안 보내도 된다)."""
 
     conversation_id: str | None = None  # 대화에서 눌렀으면 그 대화. 결과 카드를 붙일 곳
-    sale_price_override: int | None = None  # 시세가 없을 때 사용자가 넣은 매매가(원). 설계서 6절
 
 
 class AnalyzeResponse(_CamelModel):

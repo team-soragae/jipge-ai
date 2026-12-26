@@ -232,7 +232,6 @@ async def _run_analyze(
                     "input": {
                         "documentId": document_id,
                         "confirmedData": confirmed,
-                        "salePriceOverride": body.sale_price_override,
                     },
                     "output": report_output,
                 }
