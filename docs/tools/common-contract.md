@@ -237,8 +237,8 @@ ADAPTER_DERIVED
 ```json
 {
   "path": "conditions.income.householdMonthlyKrw",
-  "reason_code": "REQUIRED_FOR_INCOME_LIMIT",
-  "required_by": ["SEOUL_YOUTH_MONTHLY_RENT"]
+  "reason_code": "POLICY_INCOME_UNKNOWN",
+  "required_by": ["MOLIT_YOUTH_MONTHLY_RENT"]
 }
 ```
 
