@@ -42,16 +42,19 @@ async def upload_document(
     file: Annotated[UploadFile, File(description="등기부 PDF·JPG·PNG, 10MB 이하")],
     address: Annotated[str, Form(min_length=1, max_length=200, description="표시용 주소")],
     deposit: Annotated[int, Form(ge=0, le=1_000_000_000_000, description="보증금(원)")],
-    adm_cd: Annotated[str | None, Form(alias="admCd", pattern=r"^\d{10}$")] = None,
-    mt_yn: Annotated[str | None, Form(alias="mtYn", pattern=r"^[01]$")] = None,
-    bun: Annotated[str | None, Form(pattern=r"^\d{4}$")] = None,
-    ji: Annotated[str | None, Form(pattern=r"^\d{4}$")] = None,
+    adm_cd: Annotated[str, Form(alias="admCd", pattern=r"^\d{10}$", description="법정동코드")],
+    mt_yn: Annotated[
+        str, Form(alias="mtYn", pattern=r"^[01]$", description="산 여부 (0: 대지, 1: 산)")
+    ],
+    bun: Annotated[str, Form(pattern=r"^\d{4}$", description="지번 본번 4자리")],
+    ji: Annotated[str, Form(pattern=r"^\d{4}$", description="지번 부번 4자리")],
     dong: Annotated[str | None, Form(max_length=20)] = None,
     ho: Annotated[str | None, Form(max_length=20)] = None,
 ) -> UploadResponse:
     """등기부 업로드 + 추출 시작. 주소 코드는 주소 검색(/addresses)에서 고른 값이다.
 
-    [확인] 주소 코드는 화면 반영 전까지 선택으로 둔다. 보낼 때는 네 개를 모두 보내야 한다.
+    주소 코드 4개(admCd·mtYn·bun·ji)는 필수다. 건축물대장·시세 표 조회에 쓴다.
+    하나라도 빠지거나 형식이 틀리면 FastAPI가 422로 막는다.
     """
     # 회원 확인을 가장 먼저 한다. 실패하면 작업(run:* 키)이 생기지 않는다
     subject = await require_member(request)
