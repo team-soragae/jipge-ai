@@ -44,10 +44,10 @@ class UploadForm(BaseModel):
 
     address: str  # 표시용 주소
     deposit: int  # 보증금(원)
-    adm_cd: str | None = None  # 주소 코드 4개(admCd·mtYn·bun·ji). 보낼 때는 모두 보낸다
-    mt_yn: str | None = None
-    bun: str | None = None
-    ji: str | None = None
+    adm_cd: str  # 법정동코드 10자리. 주소 코드 4개(admCd·mtYn·bun·ji)는 주소 검색에서 고른 값
+    mt_yn: str  # 산 여부 (0: 대지, 1: 산)
+    bun: str  # 지번 본번 4자리
+    ji: str  # 지번 부번 4자리
     dong: str | None = None
     ho: str | None = None
 
