@@ -67,6 +67,10 @@ async def run_async_migrations() -> None:
         {"sqlalchemy.url": get_settings().database_url},
         prefix="sqlalchemy.",
         poolclass=pool.NullPool,
+        # 접속 계정의 기본 search_path는 jipge_ai가 먼저라서, 그대로 두면 autogenerate가
+        # jipge_ai 테이블을 스키마 없는 이름으로 읽어 기존 테이블을 못 찾습니다.
+        # 마이그레이션 동안만 public으로 두고, jipge_ai는 항상 스키마 이름을 붙여 다룹니다.
+        connect_args={"server_settings": {"search_path": "public"}},
     )
     async with connectable.connect() as connection:
         await connection.run_sync(do_run_migrations)

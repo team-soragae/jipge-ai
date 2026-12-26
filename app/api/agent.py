@@ -1,8 +1,242 @@
-"""Agent 대화 API (Placeholder). (Part: 에이전트 / 담당: 소민)
+"""Agent 대화 API. (Part: 에이전트 / 담당: 소민)
 
-SSE 기반 대화 엔드포인트는 이벤트 포맷 합의 후 이 라우터에 추가합니다.
+턴을 접수하고(POST), 턴 이벤트를 SSE로 보낸다(GET). 이벤트는 Valkey Streams를 거친다.
+M1은 키워드로 Task를 고르고 목업 Tool 결과로 카드를 보낸다. LLM은 아직 없다.
+Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 사용자 JWT는 세션 쿠키에서 꺼내 넘긴다.
 """
 
-from fastapi import APIRouter
+import asyncio
+import logging
+from collections.abc import AsyncIterator, Callable
+from typing import Any, Literal
 
-router = APIRouter(prefix="/agent", tags=["agent"])
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
+from fastapi.sse import EventSourceResponse, ServerSentEvent
+from pydantic import BaseModel, ConfigDict
+from pydantic.alias_generators import to_camel
+from ulid import ULID
+
+from app.agent.cards import build_policy_card, build_region_card
+from app.agent.intent import TaskName, classify_task
+from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
+from app.clients import spring
+from app.clients.valkey import get_valkey
+from app.core.exceptions import NotFoundError
+from app.tools.mock_results import load_mock_result
+
+router = APIRouter(tags=["agent"])
+
+TURN_EVENTS_KEY = "turn:{turn_id}:events"
+TOKEN_DELAY_SECONDS = 0.05  # token 사이 쉬는 시간. 화면에서 글자가 흐르는 속도
+
+logger = logging.getLogger(__name__)
+
+
+class CamelModel(BaseModel):
+    """JSON은 camelCase, Python 필드는 snake_case로 쓰는 공통 부모."""
+
+    model_config = ConfigDict(alias_generator=to_camel, validate_by_name=True)
+
+
+class MessageInput(CamelModel):
+    """일반 질문 입력. onboarding·action 입력은 아직 받지 않는다(API 명세 input 형식)."""
+
+    type: Literal["message"]
+    text: str
+
+
+class CreateTurnRequest(CamelModel):
+    client_message_id: str
+    input: MessageInput
+
+
+class CreateTurnResponse(CamelModel):
+    turn_id: str
+    events_url: str
+
+
+# Task별 목업 Tool 이름, 카드 함수, 카드 뒤에 보낼 고정 문장(M1 임시)
+# 수치는 카드에만 둔다. 문장에는 넣지 않는다(NFR-014).
+TASK_HANDLERS: dict[TaskName, tuple[str, Callable[[dict[str, Any]], dict[str, Any]], str]] = {
+    TaskName.RECOMMEND_REGIONS: (
+        "housing_recommend_regions",
+        build_region_card,
+        "조건에 맞는 지역을 찾았어요. 카드에서 시세와 통근 시간을 확인해 보세요.",
+    ),
+    TaskName.JUDGE_ELIGIBILITY: (
+        "policy_judge_eligibility",
+        build_policy_card,
+        "지원정책 자격을 확인했어요. 카드에서 조건별 결과를 확인해 보세요.",
+    ),
+}
+# 완료·실패 보고 results[].tool에 넣는 저장 이름. Tool 함수 이름과 다르다
+# (공통 Tool 계약 7.3절, 테이블 정의서 analysis_results.tool)
+RESULT_TOOL_NAMES: dict[str, str] = {
+    "housing_recommend_regions": "recommend_regions",
+    "policy_judge_eligibility": "judge_eligibility",
+}
+UNSUPPORTED_TEXT = (
+    "지금은 지역 추천과 지원정책 자격 확인을 도와드릴 수 있어요. "
+    "등기부 분석은 위험분석 화면에서 등기부를 올리면 할 수 있어요."
+)
+
+
+def _card_event(card: dict[str, Any]) -> dict[str, Any]:
+    """Card Adapter 결과에 Runtime 필드를 붙여 card 이벤트 data를 만든다(인터페이스 명세 6.1절)."""
+    return {
+        "componentId": f"cmp_{ULID()}",
+        "type": card["type"],
+        # 이 ID로 완료 보고 results[]에 Tool 결과를 함께 보낸다. Spring이 이 ID로 저장한다
+        "resultId": f"res_{ULID()}",
+        "schemaVersion": card["schemaVersion"],
+        "props": card["props"],
+        "supersedes": [],
+        "fallbackText": card["fallbackText"],
+    }
+
+
+def _split_tokens(text: str) -> list[str]:
+    """문장을 단어 조각으로 나눈다. 조각을 다 붙이면 원래 문장이 된다."""
+    words = text.split(" ")
+    return [word + " " for word in words[:-1]] + [words[-1]]
+
+
+async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
+    """응답 뒤에 실행한다. card → token 조각들 → 완료 보고 → done.
+
+    turn은 Spring 턴 접수 응답이다. done은 완료 보고가 성공한 뒤에 보낸다(저장이 끝나야
+    화면이 상세 조회·핀을 켤 수 있다, 인터페이스 명세 4.3). 실패하면 실패 보고 뒤 error를 보낸다.
+    """
+    components: list[dict[str, Any]] = []  # 이번 턴에 보낸 card. 완료·실패 보고에 넣는다
+    # card가 가리키는 Tool 결과. 같은 보고에 넣어야 Spring이 card의 resultId를 연결한다
+    # (backend TurnService resolveResultId: 없으면 null로 저장 → 상세 조회·핀 불가)
+    results: list[dict[str, Any]] = []
+    try:
+        task = classify_task(text)
+        if task is None:
+            answer = UNSUPPORTED_TEXT
+        else:
+            tool_name, build_card, answer = TASK_HANDLERS[task]
+            tool_result = load_mock_result(tool_name)
+            component = _card_event(build_card(tool_result))
+            await publish_event(key, "card", component)
+            components.append(component)
+            # M1 목업은 Tool 입력이 없다. input은 빈 dict로 보낸다
+            results.append(
+                {
+                    "resultId": component["resultId"],
+                    "tool": RESULT_TOOL_NAMES[tool_name],
+                    "input": {},
+                    "output": tool_result,
+                }
+            )
+        for piece in _split_tokens(answer):
+            await asyncio.sleep(TOKEN_DELAY_SECONDS)
+            await publish_event(key, "token", {"text": piece})
+
+        report = {
+            "assistantMessage": answer,
+            "components": components,
+            "results": results,
+            "supersedes": [],
+            "baseStateVersion": turn["stateVersion"],
+            "state": turn["state"],  # M1은 state를 바꾸지 않는다
+            "trace": {},
+            "timings": {},
+        }
+        completed = await spring.complete_turn(turn["turnId"], report)
+        await publish_event(
+            key,
+            "done",
+            {
+                "assistantMessageId": completed["assistantMessageId"],
+                "stateVersion": completed["stateVersion"],
+            },
+        )
+    except Exception:
+        # 사용자 문장 원문은 로그에 남기지 않는다(common.md 6절)
+        logger.exception("턴 실행 실패")
+        # 실패 보고가 실패해도 error 이벤트는 보낸다. 안 보내면 화면이 끝을 영영 못 받는다
+        try:
+            await spring.fail_turn(
+                turn["turnId"],
+                {
+                    "code": "AI_FAILED",
+                    "retryable": True,
+                    "partialText": None,
+                    "components": components,
+                    # 이미 보낸 card의 결과. 없으면 card의 resultId가 null로 저장된다
+                    "results": results,
+                    "trace": {},
+                },
+            )
+        except Exception:
+            logger.exception("턴 실패 보고 실패")
+        # TODO: 결과 저장을 붙이면 partial을 실패 보고 결과로 정한다(인터페이스 명세 4.3)
+        await publish_event(
+            key,
+            "error",
+            {
+                "code": "AI_FAILED",
+                "detail": "답변을 가져오지 못했습니다. 잠시 후 다시 시도해주세요.",
+                "retryable": True,
+                "partial": False,
+            },
+        )
+
+
+@router.post(
+    "/conversations/{conversation_id}/turns",
+    status_code=202,
+    response_model=CreateTurnResponse,
+)
+async def create_turn(
+    conversation_id: str,
+    body: CreateTurnRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+) -> CreateTurnResponse:
+    """턴을 접수한다. Spring 턴 접수 → 첫 status → 202.
+
+    나머지 이벤트(card → token 조각들 → done)는 응답 뒤에 _run_turn이 넣는다.
+    status를 202 전에 넣어야 GET이 키 없음(404)을 받지 않는다. 첫 status 3초 이내(명세 4.2).
+    """
+    # 세션 쿠키의 JWT를 Bearer로 넘긴다. 없으면 None → Spring이 401을 주고 그대로 화면에 간다
+    # jwt는 로그에 남기지 않는다(common.md 6절)
+    jwt = request.cookies.get(spring.get_spring_settings().session_cookie_name)
+    # turnId는 Spring이 만든다(테이블 정의서 128행). input은 camelCase dict로 보낸다
+    turn = await spring.accept_turn(
+        conversation_id, body.client_message_id, body.input.model_dump(by_alias=True), jwt
+    )
+    turn_id = turn["turnId"]
+    key = TURN_EVENTS_KEY.format(turn_id=turn_id)
+
+    await publish_event(key, "status", {"phase": "STARTED", "message": "답변을 준비하고 있어요"})
+    await get_valkey().expire(key, EVENTS_TTL_SECONDS)
+    # TODO: 120초 강제 종료·재시작 실패 처리는 Task Manager(ai#20)에서 한다
+    background_tasks.add_task(_run_turn, key, turn, body.input.text)
+
+    return CreateTurnResponse(turn_id=turn_id, events_url=f"/ai/v1/turns/{turn_id}/events")
+
+
+async def require_turn_access(turn_id: str) -> str:
+    """턴 이벤트 Stream이 있는지 확인하고 키를 돌려준다. 없으면 404.
+
+    SSE 응답이 시작된 뒤에는 상태 코드를 바꿀 수 없다.
+    그래서 엔드포인트보다 먼저 도는 의존성(Depends)에서 확인한다.
+    """
+    # TODO: 인증을 붙이면 본인 턴인지도 여기서 확인한다
+    key = TURN_EVENTS_KEY.format(turn_id=turn_id)
+    if not await get_valkey().exists(key):
+        raise NotFoundError("턴을 찾을 수 없습니다")
+    return key
+
+
+@router.get("/turns/{turn_id}/events", response_class=EventSourceResponse)
+async def stream_turn_events(
+    key: str = Depends(require_turn_access),
+    last_event_id: str | None = Header(default=None),
+) -> AsyncIterator[ServerSentEvent]:
+    """Stream의 이벤트를 SSE로 보낸다. 재연결이면 Last-Event-ID 다음 이벤트부터 보낸다."""
+    async for event in read_events(key, last_event_id):
+        yield event

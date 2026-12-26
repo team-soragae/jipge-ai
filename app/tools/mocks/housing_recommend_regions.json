@@ -1,0 +1,68 @@
+{
+  "status": "OK",
+  "data": {
+    "method": "WEIGHTED",
+    "candidate_count": 38,
+    "applied_weights": {"COMMUTE": 0.5, "COST": 0.3, "PARK": 0.2},
+    "missing_factors": [],
+    "regions": [
+      {
+        "rank": 1,
+        "bjd_code": "1123010700",
+        "sigungu_code": "11230",
+        "sigungu_name": "동대문구",
+        "dong_name": "청량리동",
+        "commute_minutes": 31,
+        "market_prices": [
+          {"rent_type": "JEONSE", "deposit_krw": 145000000, "monthly_rent_krw": null, "price_basis": "DONG", "sample_count": 14, "estimate_range": null},
+          {"rent_type": "MONTHLY", "deposit_krw": 10000000, "monthly_rent_krw": 550000, "price_basis": "DONG", "sample_count": 27, "estimate_range": null}
+        ],
+        "type_advice": {"recommended_type": "MONTHLY", "reason_code": "MARKET_MONTHLY"},
+        "strength_factors": ["COMMUTE", "COST"]
+      },
+      {
+        "rank": 2,
+        "bjd_code": "1123010800",
+        "sigungu_code": "11230",
+        "sigungu_name": "동대문구",
+        "dong_name": "회기동",
+        "commute_minutes": 35,
+        "market_prices": [
+          {"rent_type": "JEONSE", "deposit_krw": 150000000, "monthly_rent_krw": null, "price_basis": "GU", "sample_count": 3, "estimate_range": {"deposit_p25_krw": 130000000, "deposit_p75_krw": 170000000, "monthly_rent_p25_krw": null, "monthly_rent_p75_krw": null}},
+          {"rent_type": "MONTHLY", "deposit_krw": 10000000, "monthly_rent_krw": 520000, "price_basis": "DONG", "sample_count": 19, "estimate_range": null}
+        ],
+        "type_advice": {"recommended_type": null, "reason_code": "SIMILAR"},
+        "strength_factors": ["COST", "PARK"]
+      },
+      {
+        "rank": 3,
+        "bjd_code": "1123011000",
+        "sigungu_code": "11230",
+        "sigungu_name": "동대문구",
+        "dong_name": "이문동",
+        "commute_minutes": 38,
+        "market_prices": [
+          {"rent_type": "MONTHLY", "deposit_krw": 5000000, "monthly_rent_krw": 480000, "price_basis": "DONG", "sample_count": 33, "estimate_range": null}
+        ],
+        "type_advice": {"recommended_type": "MONTHLY", "reason_code": "ONLY_MONTHLY_FITS"},
+        "strength_factors": ["COST", "PARK"]
+      }
+    ],
+    "relax_suggestions": []
+  },
+  "missing_fields": [],
+  "warnings": [],
+  "assumptions": [
+    {"path": "conditions.preferences", "value": ["COMMUTE", "COST", "PARK"], "reason_code": "HOUSING_DEFAULT_PRIORITIES"},
+    {"path": "conditions.housing.areaBands", "value": ["UNDER_20", "A20_40"], "reason_code": "HOUSING_DEFAULT_AREA_BANDS"}
+  ],
+  "basis": {
+    "evaluation_date": "2026-12-18",
+    "sources": [
+      {"title": "국토교통부 실거래가 공개시스템", "url": "https://rt.molit.go.kr", "as_of_date": "2026-12-01"}
+    ],
+    "calculation_codes": ["HOUSING_RANK_WEIGHTED_V1", "HOUSING_TYPE_COMPARE_V1"]
+  },
+  "rule_version": "housing-rules-2026.1",
+  "data_version": "housing-snapshot-2026-12"
+}

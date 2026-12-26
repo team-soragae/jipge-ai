@@ -212,7 +212,7 @@ ADAPTER_DERIVED
 | 필드 | 타입 | 필수 | nullable | 출처 | 설명 |
 | --- | --- | --- | --- | --- | --- |
 | `execution_context.evaluation_date` | `date` | 예 | 아니요 | `SERVER_CONTEXT` | 이번 실행의 판정 기준일 |
-| `execution_context.rule_version` | `string` | 조건부 | 예 | `SERVER_CONTEXT` | 규칙을 쓰지 않는 Tool만 `null` |
+| `execution_context.rule_version` | `string` | 조건부 | 예 | `SERVER_CONTEXT` | 규칙을 쓰지 않는 Tool은 `null`. 규칙을 쓰는 Tool에 `null`이 오면 Tool이 최신 버전을 쓴다(6.3절) |
 | `execution_context.data_version` | `string` | 조건부 | 예 | `SERVER_CONTEXT` | 버전 데이터가 없는 Tool만 `null` |
 
 `execution_context`는 Tool 입력의 일부지만 Task 인자에는 노출하지 않는다. Domain Tool은 이 snapshot을 사용하고 결과에 실제 사용한 버전을 그대로 반환한다.
@@ -334,6 +334,7 @@ ADAPTER_DERIVED
 
 - Runtime은 Tool 호출 시작 시 사용할 `rule_version`과 `data_version` snapshot을 고정하고 Adapter가 `execution_context`에 주입한다.
 - Domain Tool은 실제 사용한 버전을 결과에 반환한다. 규칙이나 버전 데이터가 없는 Tool만 `null`을 사용한다.
+- 규칙이 코드와 함께 배포되는 Tool(예: `policy_judge_eligibility`)은 `rule_version`이 `null`이면 Tool이 최신 버전을 고르고, 실제 사용한 버전을 결과 `rule_version`에 반환한다. 같은 배포에서는 최신 버전이 같고, 결과에 버전이 남아 재현할 수 있다. Agent가 registry 밖에서 도메인의 버전 목록을 조회하지 않게 하기 위함이다(AGENTS.md 3절, jipge-ai #117 리뷰).
 - 이미 저장된(수정 불가) 결과를 조회하는 Tool은 예외다. Runtime이 버전을 미리 알 수 없으므로 `execution_context`의 버전을 `null`로 주입하고, Tool이 저장된 결과의 생성 당시 버전을 반환한다.
 - 재시도는 최초 호출과 같은 snapshot을 사용한다. 최신 데이터로 다시 실행하면 새 요청·새 결과로 취급한다.
 - 같은 정규화 입력과 같은 버전 snapshot은 동일한 판정·수치를 만들어야 한다. 외부 비결정 요소가 있으면 명세와 `basis`에 기록한다.

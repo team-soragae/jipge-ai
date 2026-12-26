@@ -1,0 +1,66 @@
+{
+  "status": "NEED_MORE_INFO",
+  "data": {
+    "policies": [
+      {
+        "policy_id": "MOLIT_YOUTH_MONTHLY_RENT",
+        "policy_name": "국토부 청년월세 지원",
+        "eligibility_status": "NEED_MORE_INFO",
+        "conditions": [
+          {"condition_id": "AGE", "result": "PASS", "reason_code": "POLICY_AGE_WITHIN_RANGE", "required_paths": ["conditions.person.birthDate"], "criterion_text": "1991~2007년생(19~34세)", "safe_actual": "1998년생", "source": {"title": "청년월세 지원사업 매뉴얼(2026.3)", "page": 27}},
+          {"condition_id": "INCOME", "result": "PASS", "reason_code": "POLICY_INCOME_WITHIN_RANGE", "required_paths": ["conditions.household.size", "conditions.income.householdMonthlyKrw"], "criterion_text": "청년가구 소득평가액 기준 중위소득 60% 이하", "safe_actual": "기준 이하", "source": {"title": "청년월세 지원사업 매뉴얼(2026.3)", "page": 52}},
+          {"condition_id": "ORIGIN_HOUSEHOLD", "result": "UNKNOWN", "reason_code": "POLICY_ORIGIN_EXEMPTION_NEEDS_LOCAL_APPROVAL", "required_paths": ["conditions.originHousehold.size", "conditions.originHousehold.monthlyIncomeKrw", "conditions.originHousehold.totalAssetsKrw"], "criterion_text": "원가구 기준 중위소득 100% 이하, 재산 4.7억 원 이하(면제 대상 제외)", "safe_actual": null, "source": {"title": "청년월세 지원사업 매뉴얼(2026.3)", "page": 33}}
+        ],
+        "benefit": null,
+        "notices": [
+          {"code": "ORIGIN_EXEMPTION_LOCAL_APPROVAL", "severity": "INFO", "safe_message": "부모와 생계를 달리한다고 시·군·구청이 인정하면 부모 소득을 보지 않아요. 부모 소득·재산을 알려 주면 바로 판정할 수 있어요."},
+          {"code": "RULE_YEAR_2026", "severity": "INFO", "safe_message": "2026년 기준 판정이에요. 2027년 공고에서 기준이 바뀔 수 있어요."}
+        ],
+        "apply": {"apply_url": "https://www.bokjiro.go.kr", "application_status": "CLOSED", "period_text": "2026.3.30~5.29 (마감)"},
+        "rule_version": "policy-rules-2026.1",
+        "what_if_changes": null
+      },
+      {
+        "policy_id": "SEOUL_YOUTH_MONTHLY_RENT",
+        "policy_name": "서울시 청년월세 지원",
+        "eligibility_status": "ELIGIBLE",
+        "conditions": [
+          {"condition_id": "AGE", "result": "PASS", "reason_code": "POLICY_AGE_WITHIN_RANGE", "required_paths": ["conditions.person.birthDate"], "criterion_text": "1986~2007년생(19~39세)", "safe_actual": "1998년생", "source": {"title": "서울특별시 공고 제2026-1440호", "page": 4}},
+          {"condition_id": "RENT_LIMIT", "result": "PASS", "reason_code": "POLICY_RENT_WITHIN_LIMIT", "required_paths": ["conditions.lease.depositKrw", "conditions.lease.monthlyRentKrw"], "criterion_text": "보증금 8천만 원 이하이면서 월세 60만 원 이하", "safe_actual": "보증금 1,000만 원 / 월세 50만 원", "source": {"title": "서울특별시 공고 제2026-1440호", "page": 4}},
+          {"condition_id": "INCOME", "result": "PASS", "reason_code": "POLICY_INCOME_WITHIN_RANGE", "required_paths": ["conditions.income.healthInsuranceDependent", "conditions.income.insuredHouseholdSize", "conditions.income.insuredHouseholdMonthlyKrw"], "criterion_text": "기준 중위소득 48% 초과 150% 이하", "safe_actual": "기준 범위 안", "source": {"title": "서울특별시 공고 제2026-1440호", "page": 5}}
+        ],
+        "benefit": {"monthly_amount_krw": 200000, "max_months": 12, "total_max_krw": 2400000, "deduction_krw": 0, "calculation_code": "SEOUL_RENT_SUPPORT_V1"},
+        "notices": [
+          {"code": "SEOUL_LOTTERY", "severity": "INFO", "safe_message": "자격을 충족해도 선정 인원보다 신청자가 많으면 추첨으로 정해요."},
+          {"code": "NO_CONCURRENT_MOLIT_SEOUL", "severity": "WARNING", "safe_message": "국토부 청년월세와 동시에 받을 수 없어요."},
+          {"code": "RULE_YEAR_2026", "severity": "INFO", "safe_message": "2026년 기준 판정이에요. 2027년 공고에서 기준이 바뀔 수 있어요."}
+        ],
+        "apply": {"apply_url": "https://housing.seoul.go.kr", "application_status": "CLOSED", "period_text": "2026.5.6~5.19 (마감)"},
+        "rule_version": "policy-rules-2026.1",
+        "what_if_changes": null
+      }
+    ],
+    "cost_comparisons": [
+      {"policy_id": "SEOUL_YOUTH_MONTHLY_RENT", "before_monthly_krw": 570000, "after_monthly_krw": 370000, "monthly_support_krw": 200000, "support_months": 12, "calculation_code": "HOUSING_COST_COMPARE_V1", "is_estimate": true}
+    ]
+  },
+  "missing_fields": [
+    {"path": "conditions.originHousehold.size", "reason_code": "POLICY_ORIGIN_EXEMPTION_NEEDS_LOCAL_APPROVAL", "required_by": ["MOLIT_YOUTH_MONTHLY_RENT"]},
+    {"path": "conditions.originHousehold.monthlyIncomeKrw", "reason_code": "POLICY_ORIGIN_EXEMPTION_NEEDS_LOCAL_APPROVAL", "required_by": ["MOLIT_YOUTH_MONTHLY_RENT"]},
+    {"path": "conditions.originHousehold.totalAssetsKrw", "reason_code": "POLICY_ORIGIN_EXEMPTION_NEEDS_LOCAL_APPROVAL", "required_by": ["MOLIT_YOUTH_MONTHLY_RENT"]}
+  ],
+  "warnings": [],
+  "assumptions": [
+    {"path": "conditions.income.insuredHouseholdSize", "value": 1, "reason_code": "ADAPTER_DERIVED_SINGLE_INSURED"}
+  ],
+  "basis": {
+    "evaluation_date": "2026-12-18",
+    "sources": [
+      {"title": "청년월세 지원사업 매뉴얼(2026.3)", "url": "https://www.bokjiro.go.kr"},
+      {"title": "서울특별시 공고 제2026-1440호 2026년 서울시 청년월세지원 모집 공고", "url": "https://housing.seoul.go.kr", "as_of_date": "2026-04-30"}
+    ],
+    "calculation_codes": ["SEOUL_RENT_SUPPORT_V1", "HOUSING_COST_COMPARE_V1"]
+  },
+  "rule_version": "policy-rules-2026.1",
+  "data_version": "NOT_APPLICABLE"
+}
