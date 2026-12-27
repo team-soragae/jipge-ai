@@ -17,7 +17,7 @@ from pydantic.alias_generators import to_camel
 from ulid import ULID
 
 from app.agent.cards import build_policy_card, build_region_card
-from app.agent.intent import TaskName, classify_task
+from app.agent.intent import IntentLLM, TaskName, extract_intent
 from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
 from app.clients import spring
 from app.clients.valkey import get_valkey
@@ -69,6 +69,8 @@ TASK_HANDLERS: dict[TaskName, tuple[str, Callable[[dict[str, Any]], dict[str, An
         "지원정책 자격을 확인했어요. 카드에서 조건별 결과를 확인해 보세요.",
     ),
 }
+INTENT_LLM: IntentLLM | None = None  # 모델을 정하기 전이라 None이고, None이면 키워드로만 분류한다
+
 # 완료·실패 보고 results[].tool에 넣는 저장 이름. Tool 함수 이름과 다르다
 # (공통 Tool 계약 7.3절, 테이블 정의서 analysis_results.tool)
 RESULT_TOOL_NAMES: dict[str, str] = {
@@ -112,11 +114,12 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
     # (backend TurnService resolveResultId: 없으면 null로 저장 → 상세 조회·핀 불가)
     results: list[dict[str, Any]] = []
     try:
-        task = classify_task(text)
-        if task is None:
+        intent = await extract_intent(text, INTENT_LLM)
+        handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
+        if handler is None:
             answer = UNSUPPORTED_TEXT
         else:
-            tool_name, build_card, answer = TASK_HANDLERS[task]
+            tool_name, build_card, answer = handler
             tool_result = load_mock_result(tool_name)
             component = _card_event(build_card(tool_result))
             await publish_event(key, "card", component)
