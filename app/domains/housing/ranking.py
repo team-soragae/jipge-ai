@@ -18,7 +18,8 @@
      뺀 요소는 missing_factors로 알려 준다 (12/24 혜빈 결정)
 5. 총점 = Σ 백분위 × 가중치. 높은 순으로 5개.
    동점이면 1순위 → 2순위 → 3순위 요소 점수 → 법정동 코드 순 (5.4)
-6. 카드에 붙일 값: 거래 유형별 대표 시세, 강점(고른 요소 중 백분위 50 이상, 높은 순 2개) (5.5)
+6. 카드에 붙일 값: 거래 유형별 대표 시세, 강점(고른 요소 중 백분위 50 이상, 높은 순 2개) (5.5),
+   전세·월세 추천(전환율 vs 정기예금 금리, ±0.5%p) (6, ai #42)
 7. 후보가 0개면 조건을 하나씩 풀어 보고 완화 제안을 최대 3개 만든다 (5.6)
 
 점수와 가중치는 분수(Fraction)로 계산한다. 소수 오차로 동점이 갈리지 않게 하려는 것이다.
@@ -111,6 +112,15 @@ class Conditions:
 
 
 @dataclass(frozen=True)
+class RentTypeAdvice:
+    """전세·월세 추천 (설계서 6). 거래 유형을 하나만 골랐으면 모두 None."""
+
+    recommended_type: RentType | None = None  # 비슷함·비교할 수 없음이면 None
+    reason_code: str | None = None  # ONLY_JEONSE_FITS, MARKET_JEONSE, SIMILAR, ...
+    conversion_rate_pct: Fraction | None = None  # 전환율(%). 실제로 비교했을 때만
+
+
+@dataclass(frozen=True)
 class RankedRegion:
     """추천 결과 동 하나."""
 
@@ -119,9 +129,10 @@ class RankedRegion:
     commute_minutes: int
     total_score: Fraction  # 총점 (내부용, Tool 결과·카드에 넣지 않는다)
     percentiles: dict[HousingPriority, Fraction]  # 고른 요소별 백분위 (내부용, 강점 고르기에 쓴다)
-    fitting_prices: list[PriceRow]  # 예산을 통과한 조합 (전세·월세 추천 #42에 쓴다)
+    fitting_prices: list[PriceRow]  # 예산을 통과한 조합
     representative_prices: list[PriceRow]  # 거래 유형마다 대표 조합 1개, 전세 → 월세 순 (5.5)
     strengths: list[HousingPriority]  # 강점 요소, 최대 2개 (5.5)
+    type_advice: RentTypeAdvice  # 전세·월세 추천 (6)
 
 
 @dataclass(frozen=True)
@@ -244,7 +255,22 @@ def representatives_by_rent_type(
     """거래 유형마다 대표 조합 1개 (전세 → 월세 순). 예산을 통과한 조합이 없는 유형은 빠진다.
 
     거래 유형을 하나만 골랐으면 그 유형 하나만 나온다(Tool 명세 6.1 market_prices).
-    TODO(#42): 전세·월세가 둘 다 통과한 같은 유형·면적 조합이 있으면 그 조합을 쓴다(설계서 6).
+    전세·월세가 둘 다 통과한 같은 유형·면적 조합이 있으면 그 조합을 쓴다(설계서 6).
+    카드에서 전세·월세를 같은 집 기준으로 나란히 보고, 전환율도 이 두 줄로 계산한다.
+    """
+    pair = matching_pair(prices, base_rate_pct)
+    if pair is not None:
+        return list(pair)
+    return representatives_per_rent_type(prices, base_rate_pct)
+
+
+def representatives_per_rent_type(
+    prices: Sequence[PriceRow], base_rate_pct: Fraction
+) -> list[PriceRow]:
+    """거래 유형마다 따로 고른 대표 조합 (전세 → 월세 순). 순위의 비용 점수에 쓴다.
+
+    같은 조합으로 맞추지 않는다. 비용 점수는 "이 동네에 보통 얼마 드나"를 보는 값이라,
+    유형마다 거래가 가장 많은 조합이 실제에 가깝다 (12/27 혜빈 결정, ai #42).
     """
     result = []
     for rent_type in RentType:  # 전세, 월세 순서로
@@ -258,9 +284,10 @@ def dong_cost_krw(prices: Sequence[PriceRow], base_rate_pct: Fraction) -> Fracti
     """동의 비용 값. 거래 유형마다 대표 조합을 고르고 더 낮은 월 환산 주거비를 쓴다.
 
     전세·월세를 둘 다 골랐고 둘 다 예산에 맞으면, 사용자에게 더 유리한 쪽으로 비교한다.
-    카드에 보여 주는 대표 시세와 같은 조합으로 계산해서, 순위와 카드가 어긋나지 않는다.
+    카드 시세는 전월세 비교를 위해 같은 조합으로 맞출 수 있지만(설계서 6),
+    비용 점수는 유형마다 따로 고른 대표 조합으로 계산한다. 비용 점수는 화면에 보이지 않는다.
     """
-    reps = representatives_by_rent_type(prices, base_rate_pct)
+    reps = representatives_per_rent_type(prices, base_rate_pct)
     return min(monthly_cost_krw(p, base_rate_pct) for p in reps)
 
 
@@ -479,6 +506,93 @@ def relax_suggestions(candidates: Sequence[Candidate], cond: Conditions) -> list
     return found[:MAX_RELAX_SUGGESTIONS]  # 앞 순서부터 3개
 
 
+# ---------- 6. 전세·월세 추천 (설계서 6, ai #42) ----------
+
+# 전환율과 금리 차이가 이 값 이하면 "비슷함" (±0.5%p, 경계 포함)
+ADVICE_MARGIN_PCT = Fraction(1, 2)
+
+
+def matching_pair(
+    prices: Sequence[PriceRow], base_rate_pct: Fraction
+) -> tuple[PriceRow, PriceRow] | None:
+    """전세·월세가 둘 다 예산을 통과한 같은 주택 유형·면적 조합 (전세 줄, 월세 줄).
+
+    여러 개면 대표 조합과 같은 순서로 하나를 고른다 (설계서 6 → 5.5).
+    - a: 구 추정(GU) 줄이 적은 것 → 동 시세 우선
+    - b: 두 줄 거래 수 합이 많은 것
+    - c: 둘 중 더 낮은 월 환산 주거비가 싼 것
+    없으면 None.
+    """
+    jeonse_rows = {
+        (p.building_type, p.area_band): p for p in prices if p.rent_type == RentType.JEONSE
+    }
+    pairs = [
+        (jeonse_rows[(p.building_type, p.area_band)], p)
+        for p in prices
+        if p.rent_type == RentType.MONTHLY and (p.building_type, p.area_band) in jeonse_rows
+    ]
+    if not pairs:
+        return None
+    return min(
+        pairs,
+        key=lambda pair: (
+            sum(p.level != PriceLevel.DONG for p in pair),
+            -(pair[0].sample_count + pair[1].sample_count),
+            min(monthly_cost_krw(p, base_rate_pct) for p in pair),
+        ),
+    )
+
+
+def conversion_rate_pct(jeonse: PriceRow, monthly: PriceRow) -> Fraction | None:
+    """전환율(%) = 월세 × 12 ÷ (전세 보증금 − 월세 보증금) × 100.
+
+    보증금 차이만큼을 월세로 냈을 때 1년에 몇 %를 내는 셈인지 본다.
+    예: 전세 1억 4,500만, 월세 1,000만/55만 → 660만 ÷ 1억 3,500만 = 4.89%.
+    월세 보증금이 전세 보증금 이상이면 나눌 값이 0 이하라 계산하지 않는다(None).
+    만원 단위끼리 나누므로 원으로 바꾸지 않아도 같다.
+    """
+    gap = jeonse.deposit_manwon - monthly.deposit_manwon
+    if gap <= 0:
+        return None
+    return Fraction(monthly.rent_manwon * 12 * 100, gap)
+
+
+def advise_rent_type(
+    prices: Sequence[PriceRow],
+    rent_types: Sequence[RentType],
+    base_rate_pct: Fraction,
+) -> RentTypeAdvice:
+    """전세·월세 중 어느 쪽이 유리한지 (설계서 6). 대출은 생각하지 않는다 (D-27).
+
+    prices: 이 동에서 예산을 통과한 조합
+    - 거래 유형을 하나만 골랐으면 비교하지 않는다 (모두 None)
+    - 한쪽만 예산에 맞으면 그쪽 (ONLY_JEONSE_FITS / ONLY_MONTHLY_FITS)
+    - 둘 다 맞으면 같은 유형·면적 조합의 전환율을 금리와 비교한다
+      전환율이 금리보다 0.5%p 넘게 높음 → 월세가 비싼 편 → 전세 유리 (MARKET_JEONSE)
+      0.5%p 넘게 낮음 → 월세 유리 (MARKET_MONTHLY), 그 사이(경계 포함) → 비슷함 (SIMILAR)
+    - 같은 조합이 없거나 계산할 수 없으면 NOT_COMPARABLE
+    """
+    if set(rent_types) != {RentType.JEONSE, RentType.MONTHLY}:
+        return RentTypeAdvice()
+    has_jeonse = any(p.rent_type == RentType.JEONSE for p in prices)
+    has_monthly = any(p.rent_type == RentType.MONTHLY for p in prices)
+    if not has_monthly:
+        return RentTypeAdvice(RentType.JEONSE, "ONLY_JEONSE_FITS")
+    if not has_jeonse:
+        return RentTypeAdvice(RentType.MONTHLY, "ONLY_MONTHLY_FITS")
+
+    pair = matching_pair(prices, base_rate_pct)
+    rate = conversion_rate_pct(*pair) if pair is not None else None
+    if rate is None:
+        return RentTypeAdvice(None, "NOT_COMPARABLE")
+    gap = rate - base_rate_pct
+    if gap > ADVICE_MARGIN_PCT:
+        return RentTypeAdvice(RentType.JEONSE, "MARKET_JEONSE", rate)
+    if gap < -ADVICE_MARGIN_PCT:
+        return RentTypeAdvice(RentType.MONTHLY, "MARKET_MONTHLY", rate)
+    return RentTypeAdvice(None, "SIMILAR", rate)
+
+
 # ---------- 전체 흐름 ----------
 
 
@@ -565,6 +679,7 @@ def rank_regions(
                 fitting_prices=fits,
                 representative_prices=representatives_by_rent_type(fits, base_rate_pct),
                 strengths=pick_strengths(priorities, region_scores),
+                type_advice=advise_rent_type(fits, cond.rent_types, base_rate_pct),
             )
         )
     return result
