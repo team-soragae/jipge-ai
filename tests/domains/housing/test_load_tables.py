@@ -53,8 +53,28 @@ def _write(path: Path, header: list[str], rows: list[list[str]]) -> Path:
 def dong_files(tmp_path: Path) -> tuple[Path, Path]:
     dongs = _write(
         tmp_path / "region_dongs.csv",
-        ["bjd_code", "gu_code", "gu_name", "dong_name", "latitude", "longitude", "adm_codes"],
-        [[DONG, "99990", "테스트구", "테스트동", "37.500000", "127.000000", '["9999051500"]']],
+        [
+            "bjd_code",
+            "gu_code",
+            "gu_name",
+            "dong_name",
+            "latitude",
+            "longitude",
+            "adm_codes",
+            "adm_names",
+        ],
+        [
+            [
+                DONG,
+                "99990",
+                "테스트구",
+                "테스트동",
+                "37.500000",
+                "127.000000",
+                '["9999051500"]',
+                '["테스트1동"]',
+            ]
+        ],
     )
     factors = _write(
         tmp_path / "life_factors.csv",
@@ -136,6 +156,7 @@ def test_region_dongs_join_life_factors(dong_files: tuple[Path, Path]) -> None:
 
     assert row["latitude"] == Decimal("37.500000")
     assert row["adm_codes"] == ["9999051500"]
+    assert row["adm_names"] == ["테스트1동"]
     assert row["factor_scores"] == {"SAFETY": 41.2, "CONVENIENCE": 2.6, "PARK": 81.5}
     assert row["factor_base_date"] == date(2026, 12, 22)
     assert "is_active" not in row  # 시세 배치(#38) 몫
@@ -150,6 +171,19 @@ def test_region_dongs_without_life_factor_stops(
 
     with pytest.raises(ValueError, match=DONG):
         read_region_dongs(dongs, empty)
+
+
+def test_region_dongs_old_csv_without_adm_names_stops(tmp_path: Path) -> None:
+    # #41 이전에 만든 CSV(adm_names 칸 없음)면 빈 값으로 넣지 않고 다시 만들라고 멈춘다
+    old = _write(
+        tmp_path / "old.csv",
+        ["bjd_code", "gu_code", "gu_name", "dong_name", "latitude", "longitude", "adm_codes"],
+        [[DONG, "99990", "테스트구", "테스트동", "37.500000", "127.000000", "[]"]],
+    )
+    factors = _write(tmp_path / "f.csv", ["bjd_code", "factor_scores", "factor_base_date"], [])
+
+    with pytest.raises(ValueError, match="adm_names"):
+        read_region_dongs(old, factors)
 
 
 def test_sale_blank_values_become_null(sale_file: Path) -> None:
