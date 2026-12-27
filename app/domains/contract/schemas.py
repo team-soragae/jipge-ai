@@ -44,10 +44,10 @@ class UploadForm(BaseModel):
 
     address: str  # 표시용 주소
     deposit: int  # 보증금(원)
-    adm_cd: str | None = None  # 주소 코드 4개(admCd·mtYn·bun·ji). 보낼 때는 모두 보낸다
-    mt_yn: str | None = None
-    bun: str | None = None
-    ji: str | None = None
+    adm_cd: str  # 법정동코드 10자리. 주소 코드 4개(admCd·mtYn·bun·ji)는 주소 검색에서 고른 값
+    mt_yn: str  # 산 여부 (0: 대지, 1: 산)
+    bun: str  # 지번 본번 4자리
+    ji: str  # 지번 부번 4자리
     dong: str | None = None
     ho: str | None = None
 
@@ -87,10 +87,9 @@ class DocumentResponse(_CamelModel):
 
 
 class AnalyzeRequest(_CamelModel):
-    """분석 진행 요청. JSON은 conversationId?·salePriceOverride? (둘 다 안 보내도 된다)."""
+    """분석 진행 요청. JSON은 conversationId? 하나 (안 보내도 된다)."""
 
     conversation_id: str | None = None  # 대화에서 눌렀으면 그 대화. 결과 카드를 붙일 곳
-    sale_price_override: int | None = None  # 시세가 없을 때 사용자가 넣은 매매가(원). 설계서 6절
 
 
 class AnalyzeResponse(_CamelModel):
