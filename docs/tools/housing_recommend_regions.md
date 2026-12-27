@@ -1,6 +1,6 @@
-# `housing_recommend_regions` Tool 입출력 명세 v0.2
+# `housing_recommend_regions` Tool 입출력 명세 v0.3
 
-> v0.1은 소민이 기존 혜빈 명세를 공통 계약에 맞춰 옮긴 초안이다. v0.2는 혜빈이 지역추천 설계서 v1.0에서 정한 면적 입력·통근 계산·전세·월세 비교·완화 제안·카드 문구를 반영했다.
+> v0.1은 소민이 기존 혜빈 명세를 공통 계약에 맞춰 옮긴 초안이다. v0.2는 혜빈이 지역추천 설계서 v1.0에서 정한 면적 입력·통근 계산·전세·월세 비교·완화 제안·카드 문구를 반영했다. v0.3은 구현(ai #41)에 맞춰 직장 위치를 주소 대신 지하철역·구·동으로 받도록 바꾸고(외부 API 없음), 결과에 통근 기준(`work_location`)과 오류 코드를 정리했다.
 >
 > 후보 필터, 통근 시간, 점수·가중치, 전세·월세 추천, 완화 제안의 규칙과 이유는 jipge-docs [지역추천 설계서 v1.0](https://github.com/team-soragae/jipge-docs/blob/main/design/집게-지역추천-설계서-v1.0.md)에 있다. 이 문서는 Tool이 주고받는 형식만 정한다.
 
@@ -9,12 +9,12 @@
 | 항목 | 내용 |
 | --- | --- |
 | 담당자 | 혜빈 |
-| 상태 | 초안 v0.2 (지역추천 설계서 v1.0 반영) |
+| 상태 | v0.3 (ai #41 구현 반영) |
 | 관련 Agent Task | `RECOMMEND_REGIONS` |
 | 관련 REQ·NFR·D | REQ-024~031, D-10·12·25~29·33, NFR-018·035 |
 | 회원 전용 | 아니요 |
 | 읽기 전용 | 예 |
-| 함수 | `async def housing_recommend_regions(req: HousingRecommendRequest) -> ToolResult[HousingRecommendData]` |
+| 함수 | `async def housing_recommend_regions(req: HousingRecommendRequest) -> ToolResult[HousingRecommendData]` (`app/domains/housing/tools.py`, 계산은 `service.recommend_regions`) |
 
 하는 일: 서울 법정동 후보 필터·통근 시간·순위·대표 시세·전세·월세 추천·결과 없음 완화 제안.
 
@@ -24,11 +24,11 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 선행 작업 | 주소와 현재 조건 정규화 |
-| 필수 state | 직장 주소, 최대 통근, 보증금 상한, 거래유형, 월세 선택 시 월세 상한 |
+| 선행 작업 | 현재 조건 정규화. 직장 위치는 사용자가 말한 역·구·동 이름을 그대로 넘긴다 |
+| 필수 state | 직장 위치, 최대 통근, 보증금 상한, 거래유형, 월세 선택 시 월세 상한 |
 | 권한 검증 | 비회원 사용 가능, 사용량 제한은 Runtime |
 | 사용자 ID | 사용하지 않음 |
-| 의존 데이터 | `region_dongs`(동·생활 점수), `market_price_stats`(시세), `base_rates`(정기예금 금리), 지하철 역·소요시간 데이터, 통근 캐시(Valkey). 통근 계산에 외부 길찾기 API는 쓰지 않는다 |
+| 의존 데이터 | `region_dongs`(동·생활 점수), `market_price_stats`(시세), `base_rates`(정기예금 금리), 대중교통 데이터(`transit_*`), 직장 위치용 지하철역·행정동 이름(`transit_stops`, `region_dongs.adm_names`), 통근 캐시(Valkey). 직장 위치 찾기와 통근 계산에 외부 API(지오코딩·길찾기)는 쓰지 않는다 |
 
 ## 3. Task 인자
 
@@ -42,7 +42,7 @@
 
 | 필드 | 타입 | 필수 | nullable | 기본값 | 범위·enum | 단위 | 출처 | 설명 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `work_address` | `str` | 예 | 아니요 | - | 서울 주소 | - | SESSION_STATE | 직장 주소 |
+| `work_address` | `str` | 예 | 아니요 | - | 1~100자 | - | SESSION_STATE (`conditions.work.address`) | 직장 위치. 서울 지하철역(예: `강남역`) 또는 동 이름(예: `역삼동`, `강남구 역삼동`, 행정동 `역삼1동`도 됨). 구만으로는 찾지 못한다. 상세 주소·버스 정류장 이름은 받지 않는다. 필드 이름은 state와 맞추려고 그대로 둔다 |
 | `max_commute_minutes` | `int` | 예 | 아니요 | - | 10~120 | 분 | SESSION_STATE | 최대 통근 |
 | `max_deposit_krw` | `int` | 예 | 아니요 | - | 0 이상 | 원 | SESSION_STATE | 보증금 상한 |
 | `max_monthly_rent_krw` | `int` | 조건부 | 예 | `null` | 0 이상 | 원 | SESSION_STATE | 월세 선택 시 필수, 관리비 제외 |
@@ -50,15 +50,31 @@
 | `priorities` | `list[HousingPriority]` | 아니요 | 아니요 | `[COMMUTE, COST]` | 5종 중 최대 3개 | - | `[LLM_ARGUMENT, SESSION_STATE]` | 순서가 우선순위 |
 | `building_types` | `list[BuildingType]` | 아니요 | 아니요 | 4종 전체 | `APT`, `ROW_HOUSE`, `OFFICETEL`, `DETACHED` | - | SESSION_STATE | 주택 유형 |
 | `area_bands` | `list[AreaBand]` | 아니요 | 아니요 | `[UNDER_20, A20_40]` | `UNDER_20`, `A20_40`, `A40_60`, `OVER_60` | ㎡ | SESSION_STATE | 전용면적 구간, 여러 개 선택 가능 (`conditions.housing.areaBands`) |
-| `ranking_method` | `RankingMethod` | 예 | 아니요 | - | `WEIGHTED`, `RERANKED` | - | SERVER_CONTEXT | 실험·채택 설정 |
+| `ranking_method` | `RankingMethod` | 예 | 아니요 | - | `WEIGHTED`, `RERANKED` | - | SERVER_CONTEXT | 실험·채택 설정. 지금은 `WEIGHTED`만 지원하고 `RERANKED`는 `BAD_REQUEST`(REQ-031에서 붙인다) |
 | `execution_context` | 공통 모델 | 예 | 아니요 | - | 공통 계약 | - | SERVER_CONTEXT | 기준일·데이터 버전 |
 
 - 면적 구간: `UNDER_20` 20㎡ 이하, `A20_40` 20~40㎡, `A40_60` 40~60㎡, `OVER_60` 60㎡ 초과 (설계서 4.1·4.2).
 - 관리비는 입력 state에 있어도 추천 필터에는 사용하지 않는다.
+- `rent_types`·`priorities`·`building_types`·`area_bands`에 같은 값이 두 번 있거나, `MONTHLY`를 골랐는데 `max_monthly_rent_krw`가 없으면 입력 검증에서 막는다.
+
+### 4.1 직장 위치 찾기 (ai #41, 2026-12-27 결정)
+
+입력을 띄어쓰기로 나눈 낱말마다 아래 순서로 본다. 우리 DB만 쓴다.
+
+1. `서울`, `서울시`, `서울특별시`는 넘어간다.
+2. 서울 밖 지역 이름(17개 시·도, 경기·인천 주요 시, `판교`·`분당`·`일산`. `판교역`처럼 끝의 "역"을 뗀 이름도 본다)이 있으면 `HOUSING_ADDRESS_OUT_OF_RANGE`.
+3. 구 이름이 있으면 기억해 두고 동은 그 구 안에서만 찾는다.
+4. 구가 없으면 지하철역 → 동, 구가 있으면 동 → 지하철역 순서로 찾는다. 역과 동 이름이 같은 곳(목동·창동 등)에서 구를 붙여 말하면 동네를 뜻한다고 본다.
+   - 지하철역: `강남역`, `강남` 모두 찾는다. 환승역은 노선별 위치의 평균에서 출발한다.
+   - 동: 법정동 이름 → 없으면 행정동 이름(`region_dongs.adm_names`). 같은 이름의 법정동이 여러 구에 있으면(신사동, 신정동) `HOUSING_ADDRESS_AMBIGUOUS`와 후보(`detail.candidates`)를 돌려준다. 후보에는 같은 이름의 행정동이 있는 구도 넣는다(예: `["강남구 신사동", "관악구 신사동", "은평구 신사동"]`). 법정동이 하나뿐이면 그 동으로 본다(`삼성동` → 강남구. 관악구 행정동 삼성동은 `관악구 삼성동`으로 말한다). 법정동 없이 행정동 이름만 여러 구에 있어도 후보를 돌려준다. Agent는 후보를 보여 주고 구를 붙여 다시 부른다.
+   - 법정동이면 동 중심, 행정동이 법정동 하나에 걸치면 그 동 중심, 여러 개에 걸치면 그 법정동 중심들의 가운데에서 출발한다.
+5. 못 찾으면 `HOUSING_ADDRESS_NOT_FOUND`("서울 지하철역이나 동 이름(예: 강남역, 역삼동)으로 알려 주세요"). 구만 말한 경우, 버스 정류장 이름(이름이 많이 겹친다), 목록에 없는 서울 밖 지명도 여기로 온다.
+
+찾은 위치는 결과 `work_location`에 이름표(`강남역`, `강남구 역삼동`)로 남겨 카드에 "강남역 기준"처럼 보여 준다.
 
 ## 5. 처리 규칙과 버전
 
-1. 직장 주소를 좌표로 변환한다.
+1. 직장 위치를 좌표로 바꾼다(4.1).
 2. 최근 2년 신규 전월세 거래가 0건인 동(`region_dongs.is_active = false`)을 뺀다 (설계서 3).
 3. 예산 필터: 고른 주택 유형 × 면적 구간 × 거래 유형 조합 중 **하나라도** 시세 중앙값이 상한 이하면 통과한다. 월세는 보증금·월세 둘 다 상한 이하여야 한다 (설계서 5.1).
 4. 통근 시간을 계산하고 최대 통근을 넘는 동을 뺀다. 서울 법정동 467개 전부 같은 방식(지하철 + 걷기, 이후 버스 추가)으로 계산하고, 필터·점수·카드에 같은 값 하나를 쓴다 (설계서 4.4).
@@ -91,6 +107,7 @@ M1 목업(`app/tools/mocks/housing_recommend_regions.json`)의 기본 우선순�
 | `candidate_count` | `int` | 예 | 개 | 예산·통근 필터 통과 수 |
 | `applied_weights` | `dict[HousingPriority, Decimal]` | 예 | ratio | 실제 가중치 |
 | `missing_factors` | `list[HousingPriority]` | 예 | enum | 데이터 부족 요소 |
+| `work_location` | `WorkLocation` | 예 | - | 통근 계산 기준. `kind`(`STATION` 역 위치 / `DONG` 동 중심), `label`(예: `강남역`, `강남구 역삼동`). 사용자가 말한 원문이 아니라 찾은 역·동 이름이다 |
 | `regions` | `list[RegionRecommendation]` | 예 | 최대 5개 | 순위순 추천 |
 | `relax_suggestions` | `list[RelaxSuggestion]` | 예 | 최대 3개 | 결과 없음일 때만. 그 밖에는 `[]` |
 
@@ -107,7 +124,9 @@ M1 목업(`app/tools/mocks/housing_recommend_regions.json`)의 기본 우선순�
 | `type_advice` | `TypeAdvice` | 전세·월세 추천 |
 | `strength_factors` | `list[HousingPriority]` | 사용자가 고른 요소 중 후보 안 백분위 50 이상, 높은 순 최대 2개 (설계서 5.5) |
 
-`[담당자 확인 필요]` 내부 점수(총점·요소별 백분위)를 ToolResult에 남길지는 알고리즘 구현(ai #41)에서 정한다. 남겨도 카드·LLM에는 넣지 않는다.
+`applied_weights` 값은 소수 넷째 자리로 반올림한다(예: 3개면 0.5000/0.3333/0.1667).
+
+내부 점수(총점·요소별 백분위)는 ToolResult에 넣지 않는다(2026-12-24 혜빈 결정).
 
 `MarketPrice`: 대표 조합은 동 시세 우선 → 거래 수 많은 것 → 더 싼 것 순으로 고른다 (설계서 5.5). 전세·월세를 둘 다 골랐고 같은 유형·면적 조합이 둘 다 예산을 통과하면 그 조합을 쓴다 (설계서 6).
 
@@ -122,7 +141,7 @@ M1 목업(`app/tools/mocks/housing_recommend_regions.json`)의 기본 우선순�
 | `sample_count` | `int` | 계산에 쓴 거래 수 |
 | `estimate_range` | `EstimateRange \| null` | `GU`일 때만 보증금·월세 25~75 백분위 |
 
-`TypeAdvice`:
+`TypeAdvice` (비교 계산은 ai #42에서 채운다. 그 전에는 모든 필드가 `null`):
 
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
@@ -161,7 +180,7 @@ M1 목업(`app/tools/mocks/housing_recommend_regions.json`)의 기본 우선순�
 | 카드 type | `RegionRecommendationCard`. 결과 없음일 때 조건 완화 제안도 같은 카드의 `props`에 넣는다(제안 버튼은 `conditions.update`로 제출) |
 | schema version | `1` (초안) |
 | 제외 | 내부 total/factor score, 검색 score, 가중치 상세 |
-| 마스킹 | 사용자 주소 원문은 카드에 포함하지 않음 |
+| 마스킹 | 사용자가 말한 직장 위치 원문은 카드에 포함하지 않음. 찾은 역·동 이름표(`work_location.label`)만 쓴다 |
 | fallbackText | 아래 템플릿(500자 이내, LLM 미사용) |
 
 ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이 매핑한다.
@@ -193,15 +212,15 @@ ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이
 
 ## 8. LLM Summary
 
-전달: 동 이름, 순위, 예상 통근, 대표 시세와 시세 기준(동·구 추정), 관리비 미포함 표시, 전세·월세 추천과 금리 기준 월, 강점, 완화 제안.
+전달: 동 이름, 순위, 예상 통근과 통근 기준(`work_location.label`), 대표 시세와 시세 기준(동·구 추정), 관리비 미포함 표시, 전세·월세 추천과 금리 기준 월, 강점, 완화 제안.
 
-제외: 내부 점수, 가중치 상세, 사용자 직장 상세 주소, 캐시 키, 외부 API 원문.
+제외: 내부 점수, 가중치 상세, 사용자가 말한 직장 위치 원문, 캐시 키.
 
 ## 9. 부족 정보와 reason code
 
 | state 경로 | 조건 | reason code |
 | --- | --- | --- |
-| `conditions.work.address` | 항상 | `HOUSING_WORK_ADDRESS_REQUIRED` |
+| `conditions.work.address` | 항상 | `HOUSING_WORK_ADDRESS_REQUIRED` (직장 위치: 역·구·동) |
 | `conditions.commute.maxMinutes` | 항상 | `HOUSING_COMMUTE_REQUIRED` |
 | `conditions.budget.depositMaxKrw` | 항상 | `HOUSING_DEPOSIT_REQUIRED` |
 | `conditions.budget.monthlyRentMaxKrw` | 월세 선택 | `HOUSING_MONTHLY_RENT_REQUIRED` |
@@ -221,13 +240,15 @@ ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이
 
 | kind | code | retryable | 발생 조건 |
 | --- | --- | --- | --- |
-| INPUT | `HOUSING_ADDRESS_NOT_FOUND` | 아니요 | 주소 해석 실패 |
-| INPUT | `HOUSING_ADDRESS_OUT_OF_RANGE` | 아니요 | 지원 범위 밖 |
-| INPUT | `HOUSING_INVALID_CONDITION` | 아니요 | 범위·조합 오류 |
-| TRANSIENT | `EXTERNAL_API_ERROR` | 예, 1회 | 주소 좌표 변환 실패 |
+| INPUT | `HOUSING_ADDRESS_NOT_FOUND` | 아니요 | 역·동으로 직장 위치를 찾지 못함 (4.1) |
+| INPUT | `HOUSING_ADDRESS_OUT_OF_RANGE` | 아니요 | 서울 밖 지역 이름 (4.1) |
+| INPUT | `HOUSING_ADDRESS_AMBIGUOUS` | 아니요 | 같은 이름의 동이 여러 구에 있음. `detail.candidates`에 후보 (4.1) |
+| INPUT | 입력 검증 오류 | 아니요 | 범위·조합 오류(4절). Pydantic 검증에서 막는다 |
+| INPUT | `BAD_REQUEST` | 아니요 | 지원하지 않는 `ranking_method`(`RERANKED`) |
+| TRANSIENT | `UPSTREAM_UNAVAILABLE` | 예, 1회 | 시세나 금리가 한 번도 적재되지 않음 |
 | TRANSIENT | `TIMEOUT` | 예, 1회 | 제한 시간 초과 |
 
-통근 시간은 저장된 데이터로 직접 계산하므로 외부 API 오류가 나지 않는다. Tool은 읽기 전용이며 같은 입력·버전 재호출에 안전해야 한다.
+INPUT 오류 3개(`HOUSING_ADDRESS_*`)는 모두 422다. 직장 위치 찾기와 통근 시간은 저장된 데이터로 직접 계산하므로 외부 API 오류가 나지 않는다. Tool은 읽기 전용이며 같은 입력·버전 재호출에 안전해야 한다.
 
 ## 11. 개인정보와 로그
 
@@ -237,7 +258,7 @@ ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이
 | ToolResult | 추천 계산 결과 | 외부 원문·비밀정보 |
 | Card | 표시용 추천 결과 | 내부 점수·직장 상세 주소 |
 | LLM | 카드 설명용 최소 정보 | 내부 점수·원본 주소 |
-| log | request/result ID, 상태, 시간 | 주소·예산 원값·사용자 문장 |
+| log | request/result ID, 상태, 시간 | 직장 위치 원문·예산 원값·사용자 문장 |
 
 ## 12. 예시와 검수 기준
 
@@ -292,3 +313,5 @@ ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이
 | --- | --- | --- | --- |
 | 2026-12-17 | v0.1 | 기존 혜빈 명세를 공통 계약에 맞춰 옮긴 초안 | 소민 / - |
 | 2026-12-22 | v0.2 | 지역추천 설계서 v1.0 반영: 면적 목록 `area_bands`, 통근 직접 계산·캐시, 거래 0건 동 제외, 기본 우선순위, 출력 모델(`MarketPrice`·`TypeAdvice`·`RelaxSuggestion`), `NOT_COMPARABLE`, `fallbackText` 템플릿 | 혜빈 / - |
+| 2026-12-27 | v0.3 | ai #41 구현 반영: 직장 위치를 지하철역·구·동으로 받고 외부 지오코딩을 쓰지 않음(4.1), `work_location` 출력 추가, 오류 코드 정리(`HOUSING_ADDRESS_AMBIGUOUS` 추가, `EXTERNAL_API_ERROR` 삭제, `UPSTREAM_UNAVAILABLE`·`BAD_REQUEST` 추가), `RERANKED` 미지원 표시, 내부 점수 미포함 확정, `TypeAdvice`는 #42에서 채움 | 혜빈 / - |
+| 2026-12-27 | v0.3 | PR 리뷰 반영(소민): 못 찾음 안내를 "지하철역이나 동 이름(예: 강남역, 역삼동)"으로 바꿈(구만 말하면 못 찾으므로), 겹치는 법정동 후보에 같은 이름의 행정동이 있는 구도 넣음(4.1) | 혜빈 / - |

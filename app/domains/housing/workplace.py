@@ -65,7 +65,7 @@ class HousingAddressNotFoundError(JipgeError):
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
     code = "HOUSING_ADDRESS_NOT_FOUND"
     message = (
-        "직장 위치를 찾지 못했어요. 서울 지하철역이나 구·동으로 알려 주세요. "
+        "직장 위치를 찾지 못했어요. 서울 지하철역이나 동 이름(예: 강남역, 역삼동)으로 알려 주세요. "
         "지금은 서울에 있는 직장만 동네를 추천할 수 있어요."
     )
 
@@ -149,7 +149,10 @@ def _find_dong(word: str, gu: str | None, dongs: list[DongPlace]) -> WorkLocatio
     # 1) 법정동 이름과 똑같으면 그 동
     exact = [d for d in in_gu if d.dong_name == word]
     if len(exact) > 1:
-        candidates = sorted(f"{d.gu_name} {d.dong_name}" for d in exact)
+        # 같은 이름의 행정동이 있는 구도 후보에 넣는다(신사동: 강남·은평 법정동 + 관악 행정동).
+        # 법정동이 하나뿐이면 그 동으로 본다(삼성동 → 강남구. 관악구 삼성동은 구를 붙여 말한다)
+        gus = {d.gu_name for d in exact} | {d.gu_name for d in in_gu if word in d.adm_names}
+        candidates = [f"{g} {word}" for g in sorted(gus)]
         raise HousingAddressAmbiguousError(detail={"candidates": candidates})
     if exact:
         d = exact[0]

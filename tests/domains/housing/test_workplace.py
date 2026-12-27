@@ -116,7 +116,20 @@ def test_duplicate_legal_dong_asks_gu():
     with pytest.raises(HousingAddressAmbiguousError) as e:
         resolve("신사동")
 
-    assert e.value.detail == {"candidates": ["강남구 신사동", "은평구 신사동"]}
+    # 관악구 신사동은 행정동이지만 "관악구 신사동"으로 찾을 수 있어 후보에 넣는다
+    assert e.value.detail == {"candidates": ["강남구 신사동", "관악구 신사동", "은평구 신사동"]}
+
+
+def test_single_legal_dong_wins_over_adm_dong_elsewhere():
+    # 실제: 법정동 삼성동은 강남구 하나, 관악구에는 행정동 삼성동(법정동 신림동)이 있다.
+    # 대부분 강남구 삼성동을 뜻하므로 되묻지 않는다. 관악구는 구를 붙여 말하면 된다
+    dongs = [
+        DongPlace("1168010500", "강남구", "삼성동", 37.51, 127.06, ("삼성1동", "삼성2동")),
+        DongPlace("1162010200", "관악구", "신림동", 37.48, 126.93, ("삼성동",)),
+    ]
+
+    assert resolve_workplace("삼성동", [], dongs).label == "강남구 삼성동"
+    assert resolve_workplace("관악구 삼성동", [], dongs).label == "관악구 삼성동"
 
 
 def test_duplicate_legal_dong_with_gu():
@@ -179,7 +192,8 @@ def test_not_found(text):
     with pytest.raises(HousingAddressNotFoundError) as e:
         resolve(text)
 
-    assert "서울 지하철역이나 구·동" in e.value.message
+    # 구만 말하면 못 찾으므로 안내에 "구·동" 대신 "동 이름"과 예시를 쓴다
+    assert "서울 지하철역이나 동 이름(예: 강남역, 역삼동)" in e.value.message
 
 
 # ---------- DB 읽기 ----------
