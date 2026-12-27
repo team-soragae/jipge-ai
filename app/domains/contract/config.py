@@ -20,6 +20,9 @@ class ContractSettings(BaseSettings):
 
     addr_api_key: SecretStr | None = None  # 도로명주소 API(juso.go.kr) 승인키
     data_go_kr_api_key: SecretStr | None = None  # 공공데이터포털 인증키. 건축물대장(건축HUB) API
+    # 등기부 추출값 암호화 키(Fernet). Valkey AOF에 남아도 읽을 수 없게 한다(설계서 11.1절)
+    # 로컬은 각자 만들어 쓰고, 운영 키는 인프라(혜빈)가 서버 .env에만 둔다
+    document_key: SecretStr | None = None
 
 
 @lru_cache  # 환경 설정 객체를 반복해서 생성하지 않도록 함수의 실행 결과를 캐싱

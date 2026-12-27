@@ -25,6 +25,12 @@ class SpringSettings(BaseSettings):
     # 첫 status를 3초 안에 보내야 한다(인터페이스 명세 4.2). 길게 잡지 않는다
     timeout_seconds: float = 5.0
 
+    # JWT 설정값
+    jwt_issuer: str = "jipge-backend"
+    jwt_audience: str = "jipge"
+    jwks_timeout_seconds: float = 2.0
+    jwks_cache_seconds: int = 600
+
 
 @lru_cache
 def get_spring_settings() -> SpringSettings:
