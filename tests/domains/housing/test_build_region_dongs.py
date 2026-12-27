@@ -8,6 +8,7 @@ import shapefile
 from openpyxl import Workbook
 
 from app.domains.housing.batch.build_region_dongs import (
+    AdmMapping,
     RegionDong,
     build_region_dongs,
     find_latest,
@@ -100,9 +101,14 @@ def test_parse_adm_mapping_groups_active_rows():
 
     mapping = parse_adm_mapping(rows)
 
-    assert mapping == {
+    assert mapping.codes == {
         "1111010100": ["1111051500"],  # 말소된 행정동은 빠진다
         "1111011500": ["1111053000", "1111054000"],  # 여러 행정동이면 모두 담는다
+    }
+    # 이름도 같은 규칙으로 모은다 (직장 위치를 행정동 이름으로 찾을 때 씀)
+    assert mapping.names == {
+        "1111010100": ["청운효자동"],
+        "1111011500": ["사직동", "삼청동"],
     }
 
 
@@ -116,7 +122,9 @@ def test_load_adm_mapping_reads_first_sheet(tmp_path):
     )
     workbook.save(path)
 
-    assert load_adm_mapping(path) == {"1144012700": ["1144068000"]}
+    assert load_adm_mapping(path) == AdmMapping(
+        codes={"1144012700": ["1144068000"]}, names={"1144012700": ["합정동"]}
+    )
 
 
 def test_load_centroids_converts_to_latlng(tmp_path):
@@ -145,11 +153,14 @@ def test_build_region_dongs_leaves_missing_values_empty(caplog):
 
     result = build_region_dongs(
         dongs,
-        adm_mapping={"1111010100": ["1111051500"]},
+        adm_mapping=AdmMapping(
+            codes={"1111010100": ["1111051500"]}, names={"1111010100": ["청운효자동"]}
+        ),
         centroids={"1144012700": (37.55, 126.91)},
     )
 
     assert result[0].adm_codes == ["1111051500"]
+    assert result[0].adm_names == ["청운효자동"]
     assert result[0].latitude is None
     assert result[1].adm_codes == []
     assert (result[1].latitude, result[1].longitude) == (37.55, 126.91)
@@ -168,6 +179,7 @@ def test_write_csv(tmp_path):
             latitude=37.5,
             longitude=126.9,
             adm_codes=["1144068000"],
+            adm_names=["합정동"],
         ),
         RegionDong(bjd_code="1111010100", gu_code="11110", gu_name="종로구", dong_name="청운동"),
     ]
@@ -178,8 +190,10 @@ def test_write_csv(tmp_path):
         rows = list(csv.DictReader(f))
     assert rows[0]["latitude"] == "37.500000"
     assert json.loads(rows[0]["adm_codes"]) == ["1144068000"]
+    assert json.loads(rows[0]["adm_names"]) == ["합정동"]
     assert rows[1]["latitude"] == ""
     assert json.loads(rows[1]["adm_codes"]) == []
+    assert json.loads(rows[1]["adm_names"]) == []
 
 
 def test_find_latest_picks_last_name(tmp_path):

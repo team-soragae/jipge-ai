@@ -92,8 +92,14 @@ def _or_none(value: str) -> str | None:
 def read_region_dongs(dongs_path: Path, factors_path: Path) -> list[Row]:
     """동 목록에 생활 점수를 붙인다. 생활 점수가 없는 동이 있으면 멈춘다."""
     factors = {r["bjd_code"]: r for r in _read_csv(factors_path)}
+    dong_rows = _read_csv(dongs_path)
+    # adm_names는 #41에서 추가한 칸이다. 예전 CSV면 빈 목록으로 넣지 않고 멈춰서 다시 만들게 한다
+    if dong_rows and "adm_names" not in dong_rows[0]:
+        raise ValueError(
+            "region_dongs.csv에 adm_names 칸이 없습니다. build_region_dongs를 다시 실행하세요."
+        )
     rows = []
-    for r in _read_csv(dongs_path):
+    for r in dong_rows:
         factor = factors.get(r["bjd_code"])
         if factor is None:
             raise ValueError(f"생활 점수가 없는 동이 있습니다: {r['bjd_code']}")
@@ -106,6 +112,7 @@ def read_region_dongs(dongs_path: Path, factors_path: Path) -> list[Row]:
                 "latitude": Decimal(r["latitude"]) if r["latitude"] else None,
                 "longitude": Decimal(r["longitude"]) if r["longitude"] else None,
                 "adm_codes": json.loads(r["adm_codes"]),
+                "adm_names": json.loads(r["adm_names"]),
                 "factor_scores": json.loads(factor["factor_scores"]),
                 "factor_base_date": date.fromisoformat(factor["factor_base_date"]),
             }
