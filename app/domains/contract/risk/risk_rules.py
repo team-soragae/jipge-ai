@@ -16,6 +16,7 @@
 
 말소된 사항은 추출 단계에서 이미 빠져 있다(설계서 4.3절).
 보증금 비율(DEPOSIT_RATIO)은 시세 조회와 함께 따로 판정하고, 이 모듈의 aggregate()로 같이 집계한다.
+건축물 확인 항목(BUILDING_USE·ADDRESS_MATCH, building/building_checks.py)도 같이 집계한다.
 
 호출 흐름
     judge_registry(fields)        항목 8개 판정 → list[Finding]
@@ -200,7 +201,10 @@ def judge_registry(fields: list[dict[str, Any]]) -> list[Finding]:
 
 
 def aggregate(findings: list[Finding]) -> RiskSummary:
-    """항목 결과로 전체 등급과 개수를 계산한다. 보증금 비율 항목도 같이 넣어서 부른다."""
+    """항목 결과로 전체 등급과 개수를 계산한다.
+
+    보증금 비율·건축물 확인 항목도 같이 넣어서 부른다.
+    """
     levels = [f.level for f in findings]
     counts = Counts(
         signal=levels.count(LEVEL_SIGNAL),
