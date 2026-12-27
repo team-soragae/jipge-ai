@@ -164,10 +164,27 @@ def test_use_is_residential_when_generic_unit_in_non_residential_building():
     assert finding.values["useTypes"] == [MULTIPLEX]
 
 
-def test_use_follows_building_when_unit_purposes_are_empty():
-    finding = judge_building_use(_collective(APARTMENT, [_purpose("")]))
+@pytest.mark.parametrize(
+    "unit_purposes",
+    [
+        [],  # 호실 용도 조회 실패(expos_pubuse_area)면 목록이 비어 있다
+        [_purpose("")],  # 용도 값이 비어 있음
+    ],
+)
+def test_use_is_unknown_when_collective_unit_purposes_missing(unit_purposes):
+    """집합건물은 호실 용도가 없으면 건물 유형으로 대신하지 않는다.
 
-    assert finding.values == {"buildingType": APARTMENT, "useTypes": [APARTMENT]}
+    주상복합(건물 주용도 공동주택)의 상가 호실이 주거로 나오지 않게 한다.
+    """
+    finding = judge_building_use(_collective(APARTMENT, unit_purposes))
+
+    assert finding.level == LEVEL_UNKNOWN
+    assert finding.reason_code == "CONTRACT_BUILDING_USE_UNREADABLE"
+
+
+def test_notes_skip_officetel_when_collective_unit_purposes_missing():
+    """호실 용도를 모르면 오피스텔 안내도 하지 않는다."""
+    assert _no_input(_collective(OFFICETEL, [])).notes == ()
 
 
 def test_use_is_residential_when_unit_is_officetel_code():
@@ -341,6 +358,28 @@ def test_address_is_check_needed_when_jibun_differs_in_multi_lot():
     assert finding.level == LEVEL_CHECK_NEEDED
     assert finding.reason_code == "CONTRACT_ADDRESS_MATCH_MULTI_LOT"
     assert finding.action_key == "CHECK_REGISTRY_LOT"
+
+
+def test_address_is_check_needed_when_registry_says_extra_lots():
+    """대장 외필지 수가 0이어도 등기부 주소에 '외 N필지'가 있으면 여러 필지 건물로 본다."""
+    finding = _match(
+        "서울특별시 마포구 서교동 9998 외 2필지 제101동 제1203호",
+        resolved=_collective(extra_lot_count=0),
+    )
+
+    assert finding.level == LEVEL_CHECK_NEEDED
+    assert finding.reason_code == "CONTRACT_ADDRESS_MATCH_MULTI_LOT"
+    assert finding.values == {"compared": ["DONG", "HO", "JIBUN"], "different": ["JIBUN"]}
+
+
+def test_address_is_check_needed_when_registry_says_extra_lots_and_ledger_unknown():
+    """대장의 외필지 수를 몰라도(None) 등기부의 '외 N필지'로 여러 필지 건물임을 안다."""
+    finding = _match(
+        "서울특별시 마포구 서교동 9998 외 1필지 제101동 제1203호",
+        resolved=_collective(extra_lot_count=None),
+    )
+
+    assert finding.level == LEVEL_CHECK_NEEDED
 
 
 def test_address_is_signal_when_multi_lot_and_ho_also_differs():

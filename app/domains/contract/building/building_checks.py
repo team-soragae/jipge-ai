@@ -9,6 +9,7 @@ risk_rules.aggregate()에 같이 넣어 전체 등급을 계산한다.
     비주거(근린생활시설·업무·판매·기타 용도)                → CHECK_NEEDED
     한 호실에 주거·비주거가 섞임                           → CHECK_NEEDED
     건물·호실을 확정하지 못함, 용도가 비어 있음            → UNKNOWN
+    집합건물인데 호실 용도를 조회하지 못했거나 비어 있음   → UNKNOWN
 
 등기부 주소 일치 (ADDRESS_MATCH)
     등기부 주소와 비교 대상에 둘 다 있는 것만 비교한다.
@@ -21,7 +22,8 @@ risk_rules.aggregate()에 같이 넣어 전체 등급을 계산한다.
     세종특별자치시는 시군구가 없어 시도만 확인한다.
 
     하나라도 다르면 SIGNAL. 위치(지번·도로명)를 못 읽었어도 호수가 다르면 다른 호실이다.
-    다른 것이 지번뿐이고 여러 필지에 걸친 건물(외필지 있음)이면 CHECK_NEEDED.
+    다른 것이 지번뿐이고 여러 필지에 걸친 건물이면 CHECK_NEEDED.
+    여러 필지: 건축물대장 외필지 수가 1 이상이거나 등기부 주소에 '외 N필지'가 있음.
     위치(지번·도로명)를 하나 이상 비교했고 모두 같으면 NO_SIGNAL.
     위치를 비교하지 못했으면 동·호가 같아도 UNKNOWN. 흔한 동·호 번호만으로는 같은 집이라 할 수 없다.
     결과에는 비교한 종류 코드만 담고 동·호·주소 원문은 담지 않는다.
@@ -87,6 +89,9 @@ RESIDENTIAL_TYPES = frozenset(
 ADDRESS_CODE = "ADDRESS_MATCH"
 ADDRESS_ACTION_KEY = "CHECK_REGISTRY_ADDRESS"  # 계약할 주소의 등기부가 맞는지 확인
 MULTI_LOT_ACTION_KEY = "CHECK_REGISTRY_LOT"  # 여러 필지 건물이라 등기부 지번 확인
+
+# 등기부 주소의 '외 N필지'. 여러 필지에 걸친 건물이다 (예: "서교동 9999-1 외 2필지")
+_EXTRA_LOT_PATTERN = re.compile(r"외\s*[0-9]+\s*필지")
 
 # 비교 종류 (values의 compared·different에 담는 코드)
 PART_DONG = "DONG"
@@ -182,25 +187,27 @@ def _building_purpose_text(resolved: ResolveResult) -> str:
 def _use_types(resolved: ResolveResult) -> set[str]:
     """계약 대상의 용도 유형 집합. 정할 수 없으면 빈 집합.
 
-    집합건물은 호실 용도를 따른다(시세 유형과 같은 기준, 설계서 7.1.1절).
+    집합건물은 호실 용도를 따른다(호실 용도 분류는 시세 유형과 같다, 설계서 7.1.1절).
     호실 용도가 '공동주택'처럼 종류가 드러나지 않으면 주거로 보고 건물 유형으로 바꾼다.
     빼 버리면 '공동주택 + 근린생활시설' 호실이 섞임이 아니라 비주거로 나온다.
-    호실 용도가 모두 비어 있으면 건물 유형을 쓴다.
+    호실 용도를 조회하지 못했거나 모두 비어 있으면 빈 집합(확인 불가)이다.
+    건물 유형으로 대신하면 주상복합의 상가 호실이 주거로 나올 수 있다.
+    (시세는 대략적인 유형만 맞으면 되어 이때 건물 유형으로 대신한다. 여기서는 대신하지 않는다)
+    일반건축물은 호실 대장이 없어 건물 유형을 쓴다.
     """
     building_type = resolved.building_type
-    if resolved.is_collective and resolved.unit:
+    if resolved.is_collective:
         # 종류가 드러나지 않는 주거 용도의 대신 값. 건물이 주거 유형이 아니면(상가 건물의
         # 주거 호실 등) 건물 유형을 쓸 수 없어 resolver 규칙과 같이 다세대로 본다
         generic_type = building_type if building_type in RESIDENTIAL_TYPES else MULTIPLEX
         unit_types = set()
-        for purpose in resolved.unit.get("purposes") or []:
+        for purpose in (resolved.unit or {}).get("purposes") or []:
             unit_type = unit_purpose_type(purpose)
             if unit_type:
                 unit_types.add(unit_type)
             elif _purpose_text(purpose):  # '공동주택' 같은 이름. 빈 용도는 뺀다
                 unit_types.add(generic_type)
-        if unit_types:
-            return unit_types
+        return unit_types
     return {building_type} if building_type else set()
 
 
@@ -405,10 +412,10 @@ def judge_address_match(
         )
 
     # 여러 필지에 걸친 건물은 등기부에 다른 필지 지번이 적힐 수 있어 지번만 다르면 확인 필요
-    # 외필지 수를 모르면 한 필지로 보고 위험 신호로 둔다
-    extra_lots = building.get("extra_lot_count") or 0
+    # 대장의 외필지 수나 등기부의 '외 N필지'로 안다. 둘 다 없으면 한 필지로 보고 위험 신호로 둔다
+    multi_lot = (building.get("extra_lot_count") or 0) > 0 or bool(_EXTRA_LOT_PATTERN.search(value))
     # 지번만 다른 경우 + 여러 필지인 경우는 무조건 틀린 것이 아니라 추가 확인 필요 안내
-    if different == [PART_JIBUN] and extra_lots > 0:
+    if different == [PART_JIBUN] and multi_lot:
         return Finding(
             ADDRESS_CODE,
             LEVEL_CHECK_NEEDED,
