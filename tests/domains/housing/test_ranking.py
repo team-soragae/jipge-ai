@@ -1,5 +1,6 @@
 """추천 순위 계산 테스트. 실제 시세 대신 작은 가짜 동네로 검증한다. (설계서 5.1~5.6)"""
 
+from dataclasses import replace
 from fractions import Fraction
 
 import pytest
@@ -426,3 +427,74 @@ def test_rank_regions_adds_relax_suggestions_only_when_empty():
     assert empty.relax_suggestions == [RelaxSuggestion("conditions.commute.maxMinutes", 70, 1)]
     found = rank_regions(cands, cond(max_commute=70), RATE)
     assert found.relax_suggestions == []
+
+
+# ---------- 조건 변경 재추천 (REQ-026, ai #43) ----------
+
+# 완화 제안의 state 경로 → Tool 조건 필드.
+# Agent가 conditions.update로 합친 뒤 다시 부르는 것을 흉내 낸다
+RELAX_FIELDS = {
+    "conditions.commute.maxMinutes": ("max_commute_minutes", None),
+    "conditions.housing.areaBands": ("area_bands", AreaBand),
+    "conditions.housing.buildingTypes": ("building_types", BuildingType),
+    "conditions.budget.monthlyRentMaxKrw": ("max_monthly_rent_krw", None),
+    "conditions.budget.depositMaxKrw": ("max_deposit_krw", None),
+}
+
+
+def apply_suggestion(c, suggestion):
+    """제안 하나만 반영한 조건. 나머지 조건은 그대로 둔다."""
+    field_name, enum = RELAX_FIELDS[suggestion.path]
+    value = [enum(v) for v in suggestion.value] if enum else suggestion.value
+    return replace(c, **{field_name: value})
+
+
+def assert_suggestions_match_rerun(cands, c):
+    first = rank_regions(cands, c, RATE)
+    assert first.regions == [] and first.relax_suggestions
+    for s in first.relax_suggestions:
+        again = rank_regions(cands, apply_suggestion(c, s), RATE)
+        # 제안에 적은 곳 수와 다시 추천한 후보 수가 같다 (카드에는 최대 5곳)
+        assert again.candidate_count == s.region_count
+        assert len(again.regions) == min(s.region_count, 5)
+
+
+def test_commute_area_building_suggestions_match_rerun():
+    base = dict(deposit=1_000, rent=40)
+    cands = [
+        dong("A", [monthly(**base, area=U20)], commute=30),  # 통근을 30분으로 늘리면
+        dong("B", [monthly(**base, area=A20_40)], commute=20),  # 20~40㎡를 더하면
+        dong("C", [monthly(**base, area=U20, building=APT)], commute=20),  # 아파트를 더하면
+    ]
+    c = cond(
+        deposit_krw=10_000_000,
+        rent_krw=400_000,
+        max_commute=20,
+        rent_types=(MONTHLY,),
+        buildings=(OFFICETEL,),
+        areas=(U20,),
+    )
+    paths = [s.path for s in rank_regions(cands, c, RATE).relax_suggestions]
+    assert paths == [
+        "conditions.commute.maxMinutes",
+        "conditions.housing.areaBands",
+        "conditions.housing.buildingTypes",
+    ]
+    assert_suggestions_match_rerun(cands, c)
+
+
+def test_rent_and_deposit_suggestions_match_rerun():
+    cands = [
+        dong("A", [monthly(2_000, 45)], commute=20),  # 월세 상한을 45만으로 올리면
+        dong("B", [monthly(3_000, 40)], commute=20),  # 보증금 상한을 3,000만으로 올리면
+    ]
+    c = cond(
+        deposit_krw=20_000_000,
+        rent_krw=400_000,
+        max_commute=20,
+        rent_types=(MONTHLY,),
+        areas=tuple(AreaBand),  # 면적·주택 유형은 이미 전부 골라서 풀 수 없다
+    )
+    paths = [s.path for s in rank_regions(cands, c, RATE).relax_suggestions]
+    assert paths == ["conditions.budget.monthlyRentMaxKrw", "conditions.budget.depositMaxKrw"]
+    assert_suggestions_match_rerun(cands, c)
