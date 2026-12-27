@@ -102,25 +102,24 @@ def test_upload_rejects_unsupported_file(member, events):
     assert events == []  # 실행 이벤트를 만들지 않는다
 
 
-def test_upload_rejects_partial_address_code(member, events):
+@pytest.mark.parametrize(
+    "codes",
+    [
+        {},  # 주소 코드 없음
+        {"admCd": "1144012700"},  # 일부만
+        {**CODES, "bun": "999"},  # 형식이 틀림(4자리가 아님)
+    ],
+)
+def test_upload_requires_address_code(member, events, codes):
+    """주소 코드 4개는 필수다. 빠지거나 형식이 틀리면 422이고 작업을 만들지 않는다."""
     response = member.post(
         "/ai/v1/documents",
         files={"file": ("registry.pdf", PDF, "application/pdf")},
-        data={**FORM, "admCd": "1144012700"},
+        data={**FORM, **codes},
     )
 
     assert response.status_code == 422
-
-
-def test_upload_without_address_code_is_allowed(member, events):
-    """화면이 주소 코드를 보내기 전까지는 없어도 받는다."""
-    response = member.post(
-        "/ai/v1/documents",
-        files={"file": ("registry.pdf", PDF, "application/pdf")},
-        data=FORM,
-    )
-
-    assert response.status_code == 202
+    assert events == []
 
 
 def test_extracted_values_are_trimmed_before_saving(member, events, monkeypatch, valkey):
