@@ -144,7 +144,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
             "trace": {},
             "timings": {},
         }
-        completed = await spring.complete_turn(turn["turnId"], report)
+        completed = await spring.complete_turn(turn["turnId"], turn["turnToken"], report)
         await publish_event(
             key,
             "done",
@@ -160,6 +160,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
         try:
             await spring.fail_turn(
                 turn["turnId"],
+                turn["turnToken"],
                 {
                     "code": "AI_FAILED",
                     "retryable": True,

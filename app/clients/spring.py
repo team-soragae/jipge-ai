@@ -1,14 +1,19 @@
 """Spring 내부 API 클라이언트. (Part: 에이전트 / 담당: 소민)
 
 FastAPI는 무상태다. 매 턴 Spring 턴 접수로 맥락(state 등)을 받고, 완료 보고로 결과를 돌려준다.
-기준: API 명세 v2.0 「Spring 내부 API」, backend InternalTurnController.
-M1은 사용자 JWT만 Bearer로 보낸다. 서비스 토큰·턴 토큰은 backend #10에서 붙인다.
+기준: API 명세 v2.1 「Spring 내부 API」, backend InternalTurnController·InternalRunController.
+
+요청마다 보내는 인증 헤더 (backend가 local 프로필이 아니면 검사하고, 틀리면 403)
+    턴 접수         X-Service-Token(API 토큰) + Authorization(사용자 JWT)
+    턴 완료·실패    X-Service-Token(worker 토큰) + X-Turn-Token(접수 응답의 turnToken)
+    실행 완료       X-Service-Token(worker 토큰). 실행 토큰(X-Run-Token)은 아직 보내지 않는다
 """
 
 from functools import lru_cache
 from typing import Any
 
 import httpx
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.exceptions import ExternalAPIError, JipgeError
@@ -31,6 +36,13 @@ class SpringSettings(BaseSettings):
     jwks_timeout_seconds: float = 2.0
     jwks_cache_seconds: int = 600
 
+    # 내부 API 서비스 토큰. backend와 같은 이름·같은 값. 로컬은 비워 둔다
+    # 접두사 SPRING_을 붙이지 않으려고 validation_alias로 이름을 직접 정한다
+    api_token: SecretStr | None = Field(default=None, validation_alias="INTERNAL_AI_API_TOKEN")
+    worker_token: SecretStr | None = Field(
+        default=None, validation_alias="INTERNAL_AI_WORKER_TOKEN"
+    )
+
 
 @lru_cache
 def get_spring_settings() -> SpringSettings:
@@ -46,10 +58,25 @@ class SpringError(JipgeError):
         super().__init__(message)
 
 
-async def _post(path: str, payload: dict[str, Any], jwt: str | None = None) -> dict[str, Any]:
-    """Spring 내부 API에 POST한다. 로그에 payload·응답 본문·jwt를 남기지 않는다(common.md 6절)."""
+async def _post(
+    path: str,
+    payload: dict[str, Any],
+    service_token: SecretStr | None,
+    jwt: str | None = None,
+    turn_token: str | None = None,
+) -> dict[str, Any]:
+    """Spring 내부 API에 POST한다. 로그에 payload·응답 본문·jwt·토큰을 남기지 않는다.
+
+    토큰이 비어 있으면(로컬) 그 헤더를 보내지 않는다.
+    """
     settings = get_spring_settings()
     headers = {"Authorization": f"Bearer {jwt}"} if jwt else {}
+
+    if service_token:
+        headers["X-Service-Token"] = service_token.get_secret_value()
+    if turn_token:
+        headers["X-Turn-Token"] = turn_token
+
     # TODO: 호출마다 클라이언트를 만들지 않고 get_valkey처럼 하나를 재사용한다
     async with httpx.AsyncClient(
         base_url=settings.base_url, timeout=settings.timeout_seconds
@@ -83,18 +110,31 @@ async def accept_turn(
     """
     path = f"/internal/v1/conversations/{conversation_id}/turns"
     payload = {"clientMessageId": client_message_id, "input": input_}
-    return await _post(path, payload, jwt)
+    return await _post(path, payload, get_spring_settings().api_token, jwt=jwt)
 
 
-async def complete_turn(turn_id: str, report: dict[str, Any]) -> dict[str, Any]:
-    """POST /internal/v1/turns/{turnId}/complete → 200 {assistantMessageId, stateVersion}."""
+async def complete_turn(turn_id: str, turn_token: str, report: dict[str, Any]) -> dict[str, Any]:
+    """POST /internal/v1/turns/{turnId}/complete → 200 {assistantMessageId, stateVersion}.
+
+    turn_token은 턴 접수 응답의 turnToken을 그대로 돌려준다.
+    """
     # TODO(M2): 409 STATE_VERSION_CONFLICT 처리. M1은 state를 바꾸지 않는다
-    return await _post(f"/internal/v1/turns/{turn_id}/complete", report)
+    return await _post(
+        f"/internal/v1/turns/{turn_id}/complete",
+        report,
+        get_spring_settings().worker_token,
+        turn_token=turn_token,
+    )
 
 
-async def fail_turn(turn_id: str, report: dict[str, Any]) -> None:
-    """POST /internal/v1/turns/{turnId}/fail → 200 (본문 없음)."""
-    await _post(f"/internal/v1/turns/{turn_id}/fail", report)
+async def fail_turn(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
+    """POST /internal/v1/turns/{turnId}/fail → 200 (본문 없음). turn_token은 위와 같다."""
+    await _post(
+        f"/internal/v1/turns/{turn_id}/fail",
+        report,
+        get_spring_settings().worker_token,
+        turn_token=turn_token,
+    )
 
 
 async def complete_run(report: dict[str, Any]) -> dict[str, Any]:
@@ -102,8 +142,9 @@ async def complete_run(report: dict[str, Any]) -> dict[str, Any]:
 
     report 키: subject, results, riskAnalysis?, conversationId?, components?
     - subject = {"type": "MEMBER", "id": 회원 ID 문자열}. GUEST는 backend #12 전까지 422다.
-    - Spring은 M1에서 subject를 그대로 믿는다(실행 토큰 검사는 backend #10).
     - components는 Spring이 저장하지 않는다(backend RunService 주석). 탭 실행은 안 보내도 된다.
     """
+    # TODO(#19-3): 실행 접수(POST /internal/v1/runs)로 받은 runToken을 X-Run-Token으로 보낸다.
+    #   없으면 local이 아닌 backend가 403을 준다
     # TODO: 명세의 5초·3번 재시도. 외부 API 공통 클라이언트 작업 때 complete_turn과 같이 정한다
-    return await _post("/internal/v1/runs/complete", report)
+    return await _post("/internal/v1/runs/complete", report, get_spring_settings().worker_token)
