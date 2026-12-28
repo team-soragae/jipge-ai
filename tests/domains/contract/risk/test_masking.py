@@ -2,7 +2,12 @@
 
 import pytest
 
-from app.domains.contract.risk.masking import _mask_person_name, mask_holder
+from app.domains.contract.risk.masking import (
+    _mask_person_name,
+    mask_address_for_card,
+    mask_address_for_summary,
+    mask_holder,
+)
 
 
 @pytest.mark.parametrize(
@@ -32,3 +37,59 @@ def test_person_or_unknown_type_is_masked(holder_type):
 
 def test_missing_holder_is_empty():
     assert mask_holder(None, "PERSON") == ""
+
+
+# ---------------------------------------------------------------------------
+# 주소 (ai #65). 주소는 모두 합성 값이다
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("dong", "ho", "expected"),
+    [
+        ("101동", "1203", "서울특별시 마포구 월드컵로 999, 101동 ****호"),
+        ("101", "1203호", "서울특별시 마포구 월드컵로 999, 101동 ****호"),
+        ("A", "1203", "서울특별시 마포구 월드컵로 999, A동 ****호"),
+        # 입력한 글자를 그대로 보여 준다(비교용 정규화를 하지 않는다)
+        ("주건축물제1동", "1203", "서울특별시 마포구 월드컵로 999, 주건축물제1동 ****호"),
+        (None, "201", "서울특별시 마포구 월드컵로 999, ****호"),
+        (None, None, "서울특별시 마포구 월드컵로 999"),
+        ("  ", " ", "서울특별시 마포구 월드컵로 999"),
+    ],
+)
+def test_mask_address_for_card_hides_ho(dong, ho, expected):
+    """카드 주소는 동까지 남기고 호수만 가린다. 호수 숫자는 어디에도 남지 않는다."""
+    masked = mask_address_for_card("서울특별시 마포구 월드컵로 999", dong, ho)
+
+    assert masked == expected
+    assert "1203" not in masked and "201" not in masked
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("서울특별시 마포구 월드컵로 999", "마포구 월드컵로"),
+        ("서울특별시 마포구 월드컵로12길 999 (서교동)", "마포구 월드컵로12길"),
+        ("서울특별시 마포구 서교동 9999-1", "마포구 서교동"),
+        ("경기도 수원시 영통구 가상로 999", "영통구 가상로"),
+        ("경기도 가상군 가상면 가상리 12", "가상군 가상면"),
+    ],
+)
+def test_mask_address_for_summary_keeps_sigungu_and_road(address, expected):
+    """시군구와 도로명(지번 주소면 법정동)만 남긴다. 건물번호·지번은 넣지 않는다."""
+    assert mask_address_for_summary(address) == expected
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        None,
+        "",
+        "세종특별자치시 가상로 999",  # 시군구가 없는 곳
+        "서울특별시 마포구",  # 시군구 다음 지명이 없음
+        "서울특별시 마포구 999",  # 시군구 다음이 지명이 아님
+    ],
+)
+def test_mask_address_for_summary_is_empty_when_unreadable(address):
+    """시군구와 그다음 지명을 찾지 못하면 빈 값이다. 그때 문장에서 주소를 뺀다."""
+    assert mask_address_for_summary(address) == ""

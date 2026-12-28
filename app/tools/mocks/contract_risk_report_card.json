@@ -43,7 +43,7 @@
     "uncheckedItems": ["SENIOR_TENANT", "TAX_ARREARS", "ILLEGAL_BUILDING", "OWNER_IDENTITY"],
     "notices": [
       {"code": "AI_REFERENCE_ONLY", "text": "AI 답변은 참고용이며 법률·금융 전문 판단을 대신하지 않습니다."},
-      {"code": "REGISTRY_ONLY", "text": "이 결과는 등기부등본에 적힌 내용만으로 판단한 것입니다."},
+      {"code": "DATA_SOURCES", "text": "이 결과는 등기부등본과 건축물대장, 매매 실거래 자료로 판단한 것입니다."},
       {"code": "ORIGINAL_NOT_STORED", "text": "원본 서류는 보관하지 않습니다."},
       {"code": "SALE_PRICE_UNAVAILABLE", "text": "이 주소의 매매 시세를 찾지 못해 보증금 비율 항목은 판정하지 못했어요."}
     ],
