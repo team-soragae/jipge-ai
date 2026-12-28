@@ -116,6 +116,7 @@ HOUSE = {
     "etcPurps": "다가구주택",
     "regstrGbCd": "1",
     "totArea": "330.5",
+    "platPlc": "서울특별시 마포구 서교동 9999-1번지",  # 대지위치 (합성 주소)
 }
 UNIT_1203 = {
     "mgmBldrgstPk": "U-1203",
@@ -186,6 +187,7 @@ async def test_resolve_general_building_collects_floors(address):
     assert (result.building_type, result.is_collective) == (MULTI_FAMILY, False)
     assert (result.dong_check, result.ho_check) == (DONG_NOT_GIVEN, HO_NOT_APPLICABLE)
     assert result.building["total_area"] == 330.5
+    assert result.building["jibun_address"] == "서울특별시 마포구 서교동 9999-1번지"
     assert result.building["floors"] == [
         {
             "floor": "지1층",
