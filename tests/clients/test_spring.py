@@ -1,6 +1,7 @@
 """Spring 내부 API 요청 헤더 테스트 (Refs #19). 네트워크 없이 돈다.
 
-기준: backend ServiceTokenInterceptor(X-Service-Token), TurnTokenService(X-Turn-Token).
+기준: backend ServiceTokenInterceptor(X-Service-Token), TurnTokenService(X-Turn-Token),
+RunTokenService(X-Run-Token).
 """
 
 from collections.abc import Callable
@@ -79,13 +80,26 @@ async def test_turn_report_sends_worker_and_turn_token(sent, use_tokens, report_
 
 
 @pytest.mark.anyio
-async def test_complete_run_sends_worker_token(sent, use_tokens) -> None:
+async def test_accept_run_sends_api_token_and_jwt(sent, use_tokens) -> None:
     use_tokens(API_TOKEN, WORKER_TOKEN)
 
-    await spring.complete_run({})
+    await spring.accept_run("user-jwt")
+
+    assert sent[0].url.path == "/internal/v1/runs"
+    assert sent[0].headers["X-Service-Token"] == API_TOKEN
+    assert sent[0].headers["Authorization"] == "Bearer user-jwt"
+    assert sent[0].content == b""  # 실행 접수는 요청 본문이 없다
+
+
+@pytest.mark.anyio
+async def test_complete_run_sends_worker_and_run_token(sent, use_tokens) -> None:
+    use_tokens(API_TOKEN, WORKER_TOKEN)
+
+    await spring.complete_run({}, "run-token")
 
     assert sent[0].url.path == "/internal/v1/runs/complete"
     assert sent[0].headers["X-Service-Token"] == WORKER_TOKEN
+    assert sent[0].headers["X-Run-Token"] == "run-token"
 
 
 @pytest.mark.anyio

@@ -7,7 +7,8 @@ POST로 실행을 접수하고(202), 실행 이벤트(status → done {resultId}
 채팅 턴과 다른 점:
 - card·token 이벤트가 없다. 결과는 Spring에 저장하고 done {resultId}만 보낸다.
   화면은 resultId로 Spring에서 결과를 조회해 카드를 그린다.
-- Spring 턴 접수 같은 "실행 접수" 내부 API가 없어서 runId는 FastAPI가 만든다.
+- Spring 실행 접수(POST /internal/v1/runs)는 사용자 확인과 실행 토큰 발급만 한다.
+  runId는 FastAPI가 만든다.
 
 M1 진행: 목업 결과를 Spring runs/complete로 저장하고 done {resultId}까지 보낸다.
 실제 Tool 호출(Tool Adapter)은 아직 없다. 세션 JWT는 JWKS로 검증한다(auth.verify_session_jwt).
@@ -75,9 +76,10 @@ async def subject_from_jwt(token: str | None) -> dict[str, str]:
     return {"type": "MEMBER", "id": str(claims["sub"])}
 
 
-async def _run_tool(key: str, tool: str, body: CreateRunRequest, subject: dict[str, str]) -> None:
+async def _run_tool(key: str, tool: str, body: CreateRunRequest, accepted: dict[str, Any]) -> None:
     """응답 뒤에 실행한다. 목업 결과 → Spring 저장(runs/complete) → done {resultId}.
 
+    accepted는 Spring 실행 접수 응답이다. subject와 runToken을 저장할 때 그대로 돌려준다.
     done은 저장이 끝난 뒤에만 보낸다. 화면이 그 resultId로 Spring 결과 조회를 하기 때문이다.
     탭 실행에는 턴의 fail 같은 실패 보고 API가 없어서, 실패하면 error 이벤트만 보낸다.
     """
@@ -86,7 +88,7 @@ async def _run_tool(key: str, tool: str, body: CreateRunRequest, subject: dict[s
         output = load_mock_result(TAB_TOOLS[tool])
         result_id = f"res_{ULID()}"
         report = {
-            "subject": subject,
+            "subject": accepted["subject"],
             "results": [
                 {
                     "resultId": result_id,
@@ -97,7 +99,7 @@ async def _run_tool(key: str, tool: str, body: CreateRunRequest, subject: dict[s
                 }
             ],
         }
-        completed = await spring.complete_run(report)
+        completed = await spring.complete_run(report, accepted["runToken"])
         # Spring은 보낸 resultId를 그대로 돌려준다. 저장된 값을 믿고 응답 쪽을 쓴다
         await publish_event(key, "done", {"resultId": completed["resultIds"][0]})
     except Exception as exc:
@@ -157,10 +159,12 @@ async def create_run(
     """탭 실행을 접수하고 실행 이벤트를 받을 주소를 돌려준다. 로그인 쿠키가 없으면 401."""
     # Stream을 만들기 전에 사용자를 확인한다. 401이면 run:* 키가 생기지 않는다
     token = request.cookies.get(spring.get_spring_settings().session_cookie_name)
-    subject = await subject_from_jwt(token)
+    await subject_from_jwt(token)
+    # 실행 토큰을 받는다. 약관 동의 전이면 Spring이 403을 주고 그대로 화면에 간다
+    accepted = await spring.accept_run(token)
 
     run_id, key = await start_run("결과를 계산하고 있어요")
-    background_tasks.add_task(_run_tool, key, tool, body, subject)
+    background_tasks.add_task(_run_tool, key, tool, body, accepted)
 
     return CreateRunResponse(run_id=run_id, events_url=f"/ai/v1/runs/{run_id}/events")
 

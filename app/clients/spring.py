@@ -6,7 +6,8 @@ FastAPI는 무상태다. 매 턴 Spring 턴 접수로 맥락(state 등)을 받�
 요청마다 보내는 인증 헤더 (backend가 local 프로필이 아니면 검사하고, 틀리면 403)
     턴 접수         X-Service-Token(API 토큰) + Authorization(사용자 JWT)
     턴 완료·실패    X-Service-Token(worker 토큰) + X-Turn-Token(접수 응답의 turnToken)
-    실행 완료       X-Service-Token(worker 토큰). 실행 토큰(X-Run-Token)은 아직 보내지 않는다
+    실행 접수       X-Service-Token(API 토큰) + Authorization(사용자 JWT)
+    실행 완료       X-Service-Token(worker 토큰) + X-Run-Token(접수 응답의 runToken)
 """
 
 from functools import lru_cache
@@ -60,14 +61,15 @@ class SpringError(JipgeError):
 
 async def _post(
     path: str,
-    payload: dict[str, Any],
+    payload: dict[str, Any] | None,
     service_token: SecretStr | None,
     jwt: str | None = None,
     turn_token: str | None = None,
+    run_token: str | None = None,
 ) -> dict[str, Any]:
     """Spring 내부 API에 POST한다. 로그에 payload·응답 본문·jwt·토큰을 남기지 않는다.
 
-    토큰이 비어 있으면(로컬) 그 헤더를 보내지 않는다.
+    토큰이 비어 있으면(로컬) 그 헤더를 보내지 않는다. payload가 None이면 본문 없이 보낸다.
     """
     settings = get_spring_settings()
     headers = {"Authorization": f"Bearer {jwt}"} if jwt else {}
@@ -76,6 +78,8 @@ async def _post(
         headers["X-Service-Token"] = service_token.get_secret_value()
     if turn_token:
         headers["X-Turn-Token"] = turn_token
+    if run_token:
+        headers["X-Run-Token"] = run_token
 
     # TODO: 호출마다 클라이언트를 만들지 않고 get_valkey처럼 하나를 재사용한다
     async with httpx.AsyncClient(
@@ -137,14 +141,30 @@ async def fail_turn(turn_id: str, turn_token: str, report: dict[str, Any]) -> No
     )
 
 
-async def complete_run(report: dict[str, Any]) -> dict[str, Any]:
+async def accept_run(jwt: str | None) -> dict[str, Any]:
+    """POST /internal/v1/runs → 201 {runToken, subject}. 탭 실행·위험분석을 시작할 때 부른다.
+
+    Spring은 사용자를 확인하고 토큰만 발급한다. 저장하는 것은 없다.
+    runToken과 subject는 complete_run에 그대로 돌려준다. 둘의 사용자가 다르면 Spring이 403을 준다.
+    401·403(약관 동의 전 등)은 SpringError로 올라가 같은 코드로 화면에 간다.
+    """
+    return await _post("/internal/v1/runs", None, get_spring_settings().api_token, jwt=jwt)
+
+
+async def complete_run(report: dict[str, Any], run_token: str | None = None) -> dict[str, Any]:
     """POST /internal/v1/runs/complete → 201 {resultIds}.
 
     report 키: subject, results, riskAnalysis?, conversationId?, components?
-    - subject = {"type": "MEMBER", "id": 회원 ID 문자열}. GUEST는 backend #12 전까지 422다.
+    - subject: accept_run 응답의 값. {"type": "MEMBER", "id": 회원 ID 문자열}.
+      GUEST는 backend #12 전까지 422다.
     - components는 Spring이 저장하지 않는다(backend RunService 주석). 탭 실행은 안 보내도 된다.
     """
-    # TODO(#19-3): 실행 접수(POST /internal/v1/runs)로 받은 runToken을 X-Run-Token으로 보낸다.
-    #   없으면 local이 아닌 backend가 403을 준다
+    # TODO(#63): 등기부 분석(contract/document/service.py)은 아직 run_token을 넘기지 않는다.
+    #   없으면 local이 아닌 backend가 403을 준다. 그쪽도 넘기면 필수 인자로 바꾼다
     # TODO: 명세의 5초·3번 재시도. 외부 API 공통 클라이언트 작업 때 complete_turn과 같이 정한다
-    return await _post("/internal/v1/runs/complete", report, get_spring_settings().worker_token)
+    return await _post(
+        "/internal/v1/runs/complete",
+        report,
+        get_spring_settings().worker_token,
+        run_token=run_token,
+    )
