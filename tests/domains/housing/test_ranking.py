@@ -12,9 +12,13 @@ from app.domains.housing.ranking import (
     HousingPriority,
     PriceRow,
     RelaxSuggestion,
+    RentTypeAdvice,
+    advise_rent_type,
+    conversion_rate_pct,
     dong_cost_krw,
     fits_budget,
     fitting_prices,
+    matching_pair,
     monthly_cost_krw,
     percentiles,
     rank_regions,
@@ -498,3 +502,112 @@ def test_rent_and_deposit_suggestions_match_rerun():
     paths = [s.path for s in rank_regions(cands, c, RATE).relax_suggestions]
     assert paths == ["conditions.budget.monthlyRentMaxKrw", "conditions.budget.depositMaxKrw"]
     assert_suggestions_match_rerun(cands, c)
+
+
+# ---------- 전세·월세 추천 (설계서 6, ai #42) ----------
+
+BOTH = (JEONSE, MONTHLY)
+
+
+def test_conversion_rate_matches_design_example():
+    # 설계서 6 예: 전세 1억 4,500만, 월세 1,000만/55만 → 660만 ÷ 1억 3,500만 = 4.888…%
+    rate = conversion_rate_pct(jeonse(14_500), monthly(1_000, 55))
+    assert rate == Fraction(660, 135)
+    assert round(float(rate), 2) == 4.89
+
+
+def test_conversion_rate_is_none_when_monthly_deposit_is_not_smaller():
+    assert conversion_rate_pct(jeonse(5_000), monthly(5_000, 30)) is None  # 차이 0
+    assert conversion_rate_pct(jeonse(5_000), monthly(6_000, 30)) is None  # 월세 보증금이 더 큼
+
+
+def test_design_example_is_jeonse_favorable():
+    # 4.89% − 3.56% = +1.33%p → 전세 유리
+    rows = [jeonse(14_500), monthly(1_000, 55)]
+    advice = advise_rent_type(rows, BOTH, Fraction("3.56"))
+    assert advice == RentTypeAdvice(JEONSE, "MARKET_JEONSE", Fraction(660, 135))
+
+
+@pytest.mark.parametrize(
+    ("rent", "expected_type", "expected_code"),
+    [
+        # 전세 1억 1,000만, 월세 보증금 1,000만 → 차이 1억. 전환율 = 월세 × 12 ÷ 1억. 금리 3.6%
+        (35, JEONSE, "MARKET_JEONSE"),  # 4.2% (+0.6%p): 월세가 비싼 편 → 전세 유리
+        (34, None, "SIMILAR"),  # 4.08% (+0.48%p)
+        (26, None, "SIMILAR"),  # 3.12% (−0.48%p)
+        (25, MONTHLY, "MARKET_MONTHLY"),  # 3.0% (−0.6%p): 월세가 싼 편 → 월세 유리
+    ],
+)
+def test_advice_compares_conversion_rate_with_rate(rent, expected_type, expected_code):
+    advice = advise_rent_type([jeonse(11_000), monthly(1_000, rent)], BOTH, RATE)
+    assert (advice.recommended_type, advice.reason_code) == (expected_type, expected_code)
+
+
+def test_advice_boundary_is_similar():
+    # 정확히 ±0.5%p는 비슷함 (경계 포함). 금리 3.6%, 보증금 차이 1억 2,000만원
+    plus = [jeonse(13_000), monthly(1_000, 41)]  # 41×12÷12,000 = 4.1% (+0.5%p)
+    minus = [jeonse(13_000), monthly(1_000, 31)]  # 31×12÷12,000 = 3.1% (−0.5%p)
+    assert advise_rent_type(plus, BOTH, RATE).reason_code == "SIMILAR"
+    assert advise_rent_type(minus, BOTH, RATE).reason_code == "SIMILAR"
+
+
+def test_advice_when_only_one_rent_type_fits():
+    only_jeonse = advise_rent_type([jeonse(5_000)], BOTH, RATE)
+    only_monthly = advise_rent_type([monthly(1_000, 40)], BOTH, RATE)
+    assert only_jeonse == RentTypeAdvice(JEONSE, "ONLY_JEONSE_FITS")
+    assert only_monthly == RentTypeAdvice(MONTHLY, "ONLY_MONTHLY_FITS")
+
+
+def test_advice_is_empty_when_user_chose_one_rent_type():
+    assert advise_rent_type([jeonse(5_000)], (JEONSE,), RATE) == RentTypeAdvice()
+
+
+def test_advice_not_comparable_without_same_combination():
+    rows = [jeonse(5_000, building=APT), monthly(1_000, 40, building=OFFICETEL)]
+    advice = advise_rent_type(rows, BOTH, RATE)
+    assert advice == RentTypeAdvice(None, "NOT_COMPARABLE")
+
+
+def test_advice_not_comparable_when_monthly_deposit_is_larger():
+    rows = [jeonse(5_000), monthly(6_000, 20)]
+    assert advise_rent_type(rows, BOTH, RATE).reason_code == "NOT_COMPARABLE"
+
+
+def test_matching_pair_prefers_dong_then_count_then_cheaper():
+    apt = [jeonse(9_000, building=APT, count=50), monthly(1_000, 40, building=APT, level=GU)]
+    off = [jeonse(8_000, count=10), monthly(1_000, 45, count=10)]
+    assert matching_pair(apt + off, RATE) == tuple(off)  # 둘 다 동 시세인 조합이 먼저
+
+    many = [jeonse(9_000, building=APT, count=30), monthly(1_000, 40, building=APT, count=30)]
+    assert matching_pair(many + off, RATE) == tuple(many)  # 거래 수 합 60 > 20
+
+    cheap = [jeonse(7_000, building=APT), monthly(1_000, 45, building=APT)]
+    assert matching_pair(cheap + off, RATE) == tuple(cheap)  # 같으면 더 싼 쪽
+
+
+def test_representatives_use_matching_pair_when_both_fit():
+    # 전세 대표만 보면 아파트(거래 많음), 월세 대표는 오피스텔뿐 → 같은 조합인 오피스텔로 맞춘다
+    rows = [
+        jeonse(9_000, building=APT, count=40),
+        jeonse(8_000, count=5),
+        monthly(1_000, 45, count=5),
+    ]
+    assert representatives_by_rent_type(rows, RATE) == [rows[1], rows[2]]
+
+
+def test_region_carries_type_advice():
+    cands = [dong("A", [jeonse(11_000), monthly(1_000, 25)])]
+    c = cond(deposit_krw=200_000_000, rent_krw=500_000, rent_types=BOTH)
+    r = rank_regions(cands, c, RATE)
+    assert r.regions[0].type_advice.reason_code == "MARKET_MONTHLY"
+
+
+def test_dong_cost_ignores_matching_pair():
+    # 카드는 같은 조합(오피스텔)으로 맞추지만, 비용 점수는 유형마다 대표 조합으로 계산한다
+    rows = [
+        jeonse(9_000, building=APT, count=40),  # 전세 대표 (거래 가장 많음)
+        jeonse(8_000, count=5),
+        monthly(1_000, 45, count=5),
+    ]
+    expected = min(monthly_cost_krw(rows[0], RATE), monthly_cost_krw(rows[2], RATE))
+    assert dong_cost_krw(rows, RATE) == expected

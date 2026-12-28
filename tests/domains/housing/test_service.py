@@ -1,4 +1,4 @@
-"""지역 추천 Tool 흐름 테스트. (ai #41·#43)
+"""지역 추천 Tool 흐름 테스트. (ai #41·#42·#43)
 
 DB·Valkey를 부르는 부품(직장 위치, 통근, 추천 데이터 읽기)은 가짜로 바꿔 넣고,
 service가 부품을 순서대로 부르고 결과를 ToolResult로 옳게 옮기는지만 본다.
@@ -220,12 +220,33 @@ async def test_no_result_has_relax_suggestions(fake_parts):
 
 
 @pytest.mark.anyio
-async def test_type_advice_is_empty_until_42(fake_parts):
-    result = await run(request())
+async def test_type_advice_is_empty_when_one_rent_type_is_chosen(fake_parts):
+    result = await run(request())  # 전세만 골랐다
 
     advice = result.data.regions[0].type_advice
     assert advice.recommended_type is None
     assert advice.reason_code is None
+    assert advice.base_month is None
+
+
+@pytest.mark.anyio
+async def test_type_advice_compares_with_rate_and_shows_rate_month(fake_parts):
+    result = await run(request(rent_types=["JEONSE", "MONTHLY"], max_monthly_rent_krw=600_000))
+
+    # 가동: 전세 1억 5,000만, 월세 1,000만/50만 → 600만 ÷ 1억 4,000만 = 4.2857…%
+    # 금리 3.56%보다 0.5%p 넘게 높아서 전세 유리
+    advice = result.data.regions[0].type_advice
+    assert advice.recommended_type == JEONSE
+    assert advice.reason_code == "MARKET_JEONSE"
+    assert advice.conversion_rate == Decimal("4.29")
+    assert advice.base_rate == Decimal("3.56")
+    assert advice.base_month == "2026-10"
+
+    # 나동은 전세만 있다 → 비교 없이 "전세만 예산 내", 금리는 붙이지 않는다
+    only = result.data.regions[1].type_advice
+    assert (only.recommended_type, only.reason_code) == (JEONSE, "ONLY_JEONSE_FITS")
+    assert only.conversion_rate is None
+    assert only.base_rate is None
 
 
 @pytest.mark.anyio

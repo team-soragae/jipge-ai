@@ -119,7 +119,10 @@ class MarketPrice(_Out):
 
 
 class TypeAdvice(_Out):
-    """전세·월세 추천 (설계서 6). 비교 계산은 ai #42에서 채운다. 지금은 모두 null."""
+    """전세·월세 추천 (설계서 6). 거래 유형을 하나만 골랐으면 모두 null.
+
+    conversion_rate·base_rate·base_month는 실제로 비교했을 때(MARKET_*, SIMILAR)만 채운다.
+    """
 
     recommended_type: RentType | None = None
     reason_code: str | None = None

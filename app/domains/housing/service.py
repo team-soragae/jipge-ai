@@ -28,6 +28,7 @@ from app.domains.housing.ranking import (
     Conditions,
     PriceRow,
     RankingResult,
+    RentTypeAdvice,
     rank_regions,
 )
 from app.domains.housing.schemas import (
@@ -52,6 +53,7 @@ DEFAULT_BUILDING_TYPES = tuple(BuildingType)
 DEFAULT_AREA_BANDS = (AreaBand.UNDER_20, AreaBand.A20_40)
 
 WEIGHT_PLACES = Decimal("0.0001")  # 가중치 소수 넷째 자리 (1/3 → 0.3333)
+RATE_PLACES = Decimal("0.01")  # 전환율 소수 둘째 자리 (4.888… → 4.89)
 
 MARKET_SOURCE_TITLE = "국토교통부 아파트·연립다세대·오피스텔·단독다가구 전월세 실거래가"
 RATE_SOURCE_TITLE = "한국은행 예금은행 정기예금 금리(신규취급액 기준)"
@@ -97,9 +99,25 @@ def to_market_price(row: PriceRow) -> MarketPrice:
     )
 
 
+def to_decimal(value: Fraction, places: Decimal) -> Decimal:
+    return (Decimal(value.numerator) / Decimal(value.denominator)).quantize(
+        places, rounding=ROUND_HALF_UP
+    )
+
+
 def to_decimal_weight(weight: Fraction) -> Decimal:
-    return (Decimal(weight.numerator) / Decimal(weight.denominator)).quantize(
-        WEIGHT_PLACES, rounding=ROUND_HALF_UP
+    return to_decimal(weight, WEIGHT_PLACES)
+
+
+def to_type_advice(advice: RentTypeAdvice, rate: repository.RateInfo) -> TypeAdvice:
+    """전세·월세 추천을 결과 모양으로 바꾼다. 금리와 기준 월은 실제로 비교했을 때만 붙인다."""
+    compared = advice.conversion_rate_pct is not None
+    return TypeAdvice(
+        recommended_type=advice.recommended_type,
+        reason_code=advice.reason_code,
+        conversion_rate=to_decimal(advice.conversion_rate_pct, RATE_PLACES) if compared else None,
+        base_rate=rate.rate_pct if compared else None,
+        base_month=rate.base_month if compared else None,
     )
 
 
@@ -153,7 +171,7 @@ def build_result(
                 dong_name=dong.dong_name,
                 commute_minutes=r.commute_minutes,
                 market_prices=[to_market_price(p) for p in r.representative_prices],
-                type_advice=TypeAdvice(),  # TODO(#42): 전세·월세 비교
+                type_advice=to_type_advice(r.type_advice, rate),
                 strength_factors=r.strengths,
             )
         )
