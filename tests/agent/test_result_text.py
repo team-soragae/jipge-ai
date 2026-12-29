@@ -71,3 +71,11 @@ def test_every_required_condition_has_name() -> None:
     tool_input, _ = build_housing_input({}, None)
     text = ask_missing([{"path": path} for path in find_missing_housing(tool_input)])
     assert "직장 위치" in text and "거래 유형" in text
+
+
+@pytest.mark.parametrize("status, found", [("OK", "찾았어요"), ("NO_RESULT", "찾아봤어요")])
+def test_assumed_rent_type_text_follows_status(status: str, found: str) -> None:
+    """결과가 없으면 월세로 "찾았어요"라고 말하지 않는다."""
+    assumed = [{"reason_code": "ADAPTER_DERIVED_MONTHLY_RENT"}]
+    text = describe_result(HOUSING, {**result(status), "assumptions": assumed})
+    assert text.endswith(f"월세로 {found}.")

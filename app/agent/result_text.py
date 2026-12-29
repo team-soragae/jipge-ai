@@ -49,7 +49,8 @@ def describe_result(tool_name: str, result: dict[str, Any]) -> str:
     else:
         answer = RESULT_TEXTS[tool_name, status]
     if any(a["reason_code"] == "ADAPTER_DERIVED_MONTHLY_RENT" for a in result["assumptions"]):
-        answer += "\n거래 유형을 말씀하지 않으셔서 월세로 찾았어요."
+        found = "찾았어요" if status == "OK" else "찾아봤어요"
+        answer += f"\n거래 유형을 말씀하지 않으셔서 월세로 {found}."
     return answer
 
 
