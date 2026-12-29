@@ -1,4 +1,4 @@
-"""지역 추천 Tool 흐름 테스트. (ai #41·#42·#43)
+"""지역 추천 Tool 흐름 테스트. (ai #41·#42·#43·#70)
 
 DB·Valkey를 부르는 부품(직장 위치, 통근, 추천 데이터 읽기)은 가짜로 바꿔 넣고,
 service가 부품을 순서대로 부르고 결과를 ToolResult로 옳게 옮기는지만 본다.
@@ -11,6 +11,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
+from app.agent.cards import build_region_card
 from app.core.exceptions import BadRequestError
 from app.domains.housing import service
 from app.domains.housing.models import AreaBand, BuildingType, PriceLevel, RentType
@@ -332,3 +333,87 @@ async def test_tool_does_not_remember_previous_call(fake_parts):
     assert [r.dong_name for r in before.data.regions] == ["가동", "나동"]
     assert [r.dong_name for r in changed.data.regions] == ["가동"]
     assert back.model_dump() == before.model_dump()
+
+
+# ---------- 카드 = Tool 결과 (ai #70, NFR-014) ----------
+# 목업이 아니라 service가 만든 진짜 결과로 카드를 만들어 값이 같은지 본다.
+# 카드로 나가는 JSON과 같게 model_dump(mode="json")으로 넘긴다.
+
+
+def _camel(key: str) -> str:
+    head, *rest = key.split("_")
+    return head + "".join(part.title() for part in rest)
+
+
+def assert_card_values_come_from_tool(card_value, tool_value, where="props"):
+    """카드의 모든 값이 Tool 결과의 같은 이름(snake → camel) 값과 같은지 본다."""
+    if isinstance(card_value, dict):
+        by_camel = {_camel(k): v for k, v in tool_value.items()}
+        for key, value in card_value.items():
+            assert key in by_camel, f"{where}.{key}가 Tool 결과에 없다"
+            assert_card_values_come_from_tool(value, by_camel[key], f"{where}.{key}")
+    elif isinstance(card_value, list):
+        assert len(card_value) == len(tool_value), where
+        for i, (c, t) in enumerate(zip(card_value, tool_value, strict=True)):
+            assert_card_values_come_from_tool(c, t, f"{where}[{i}]")
+    else:
+        assert card_value == tool_value, where
+
+
+@pytest.mark.anyio
+async def test_card_values_equal_tool_result(fake_parts):
+    result = await run(request(rent_types=["JEONSE", "MONTHLY"], max_monthly_rent_krw=600_000))
+    dumped = result.model_dump(mode="json")
+    card = build_region_card(dumped)
+    props, data = card["props"], dumped["data"]
+
+    assert_card_values_come_from_tool(props["regions"], data["regions"], "regions")
+    assert_card_values_come_from_tool(props["workLocation"], data["work_location"])
+    assert props["evaluationDate"] == dumped["basis"]["evaluation_date"]
+    # 전환율 비교(D-27)도 카드에 그대로 나간다
+    advice = props["regions"][0]["typeAdvice"]
+    assert (advice["conversionRate"], advice["baseRate"], advice["baseMonth"]) == (
+        "4.29",
+        "3.56",
+        "2026-10",
+    )
+    assert props["workLocation"] == {"kind": "STATION", "label": "강남역"}
+
+
+@pytest.mark.anyio
+async def test_card_leaves_out_internal_values(fake_parts):
+    result = await run(request(rent_types=["JEONSE", "MONTHLY"], max_monthly_rent_krw=600_000))
+    props = build_region_card(result.model_dump(mode="json"))["props"]
+
+    # 가중치·후보 수 같은 내부 값은 카드로 나가지 않는다 (7절 제외 항목)
+    assert set(props) == {"regions", "relaxSuggestions", "workLocation", "evaluationDate"}
+
+
+@pytest.mark.anyio
+async def test_card_fallback_text_with_results(fake_parts):
+    result = await run(request(rent_types=["JEONSE", "MONTHLY"], max_monthly_rent_krw=600_000))
+    card = build_region_card(result.model_dump(mode="json"))
+
+    # 나동은 강점이 없어 "강점"을 빼고, 전세만 있어 "전세만 예산 내"를 붙인다
+    assert card["fallbackText"] == (
+        "추천 동네 2곳: 1. 테스트구 가동(예상 통근 20분, 강점 통근·비용, 전세 유리) / "
+        "2. 테스트구 나동(예상 통근 35분, 전세만 예산 내)"
+    )
+
+
+@pytest.mark.anyio
+async def test_card_for_no_result_has_relax_suggestions(fake_parts):
+    # 통근 10분이면 0곳. 예전에는 regions[0]을 읽다가 카드 만들기가 실패했다
+    result = await run(request(max_commute_minutes=10))
+    dumped = result.model_dump(mode="json")
+    card = build_region_card(dumped)
+
+    assert card["props"]["regions"] == []
+    assert card["props"]["relaxSuggestions"][0] == {
+        "path": "conditions.commute.maxMinutes",
+        "value": 20,
+        "regionCount": 1,
+    }
+    assert card["fallbackText"].startswith(
+        "조건에 맞는 동네가 없어요. 바꿔 볼 조건: 최대 통근 20분이면 1곳"
+    )

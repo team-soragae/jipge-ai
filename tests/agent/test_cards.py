@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from app.agent.cards import build_policy_card, build_region_card
+from app.agent.cards import _krw_label, build_policy_card, build_region_card
 from app.tools.mock_results import load_mock_result
 
 
@@ -68,7 +68,109 @@ def test_region_card_estimate_range() -> None:
 def test_region_card_fallback_text() -> None:
     card = build_region_card(load_mock_result("housing_recommend_regions"))
 
-    assert card["fallbackText"] == "추천 지역 3곳: 1위 동대문구 청량리동(통근 31분)"
+    assert card["fallbackText"] == (
+        "추천 동네 3곳: 1. 동대문구 청량리동(예상 통근 31분, 강점 통근·비용, 월세 유리) / "
+        "2. 동대문구 회기동(예상 통근 35분, 강점 비용·공원, 전월세 비슷) / "
+        "3. 동대문구 이문동(예상 통근 38분, 강점 비용·공원, 월세만 예산 내)"
+    )
+
+
+def _no_result(relax: list[dict[str, Any]]) -> dict[str, Any]:
+    """결과 없음 ToolResult. 목업에서 regions·relax_suggestions만 바꾼다."""
+    result = load_mock_result("housing_recommend_regions")
+    result["data"]["regions"] = []
+    result["data"]["relax_suggestions"] = relax
+    return result
+
+
+def test_region_card_no_result_fallback_lists_every_suggestion() -> None:
+    card = build_region_card(
+        _no_result(
+            [
+                {"path": "conditions.commute.maxMinutes", "value": 50, "region_count": 3},
+                {
+                    "path": "conditions.housing.areaBands",
+                    "value": ["UNDER_20", "A20_40", "A40_60"],
+                    "region_count": 2,
+                },
+                {
+                    "path": "conditions.housing.buildingTypes",
+                    "value": ["APT", "ROW_HOUSE", "OFFICETEL", "DETACHED"],
+                    "region_count": 4,
+                },
+            ]
+        )
+    )
+
+    assert card["props"]["regions"] == []
+    assert card["props"]["relaxSuggestions"][1] == {
+        "path": "conditions.housing.areaBands",
+        "value": ["UNDER_20", "A20_40", "A40_60"],
+        "regionCount": 2,
+    }
+    assert card["fallbackText"] == (
+        "조건에 맞는 동네가 없어요. 바꿔 볼 조건: 최대 통근 50분이면 3곳 / "
+        "면적을 20㎡ 이하·20~40㎡·40~60㎡로 넓히면 2곳 / 주택 유형을 전체로 넓히면 4곳"
+    )
+
+
+def test_region_card_no_result_budget_amounts() -> None:
+    card = build_region_card(
+        _no_result(
+            [
+                {
+                    "path": "conditions.budget.monthlyRentMaxKrw",
+                    "value": 550_000,
+                    "region_count": 1,
+                },
+                {
+                    "path": "conditions.budget.depositMaxKrw",
+                    "value": 110_000_000,
+                    "region_count": 2,
+                },
+            ]
+        )
+    )
+
+    assert card["fallbackText"] == (
+        "조건에 맞는 동네가 없어요. 바꿔 볼 조건: 월세 상한 55만원이면 1곳 / "
+        "보증금 상한 1억 1,000만원이면 2곳"
+    )
+
+
+def test_region_card_no_result_without_suggestions() -> None:
+    card = build_region_card(_no_result([]))
+
+    assert card["fallbackText"] == (
+        "조건에 맞는 동네를 찾지 못했어요. 예산이나 통근 조건을 바꿔 다시 찾아 주세요."
+    )
+
+
+@pytest.mark.parametrize(
+    "won, label",
+    [
+        (550_000, "55만원"),
+        (100_000_000, "1억원"),
+        (110_000_000, "1억 1,000만원"),
+        (12_345_000_000, "123억 4,500만원"),
+        (333_333, "333,333원"),  # 만원 단위가 아니면 원 그대로
+    ],
+)
+def test_krw_label(won: int, label: str) -> None:
+    assert _krw_label(won) == label
+
+
+def test_unknown_relax_path_is_left_out_of_fallback() -> None:
+    card = build_region_card(
+        _no_result(
+            [
+                {"path": "conditions.unknown", "value": 1, "region_count": 1},
+                {"path": "conditions.commute.maxMinutes", "value": 50, "region_count": 3},
+            ]
+        )
+    )
+
+    assert card["fallbackText"] == "조건에 맞는 동네가 없어요. 바꿔 볼 조건: 최대 통근 50분이면 3곳"
 
 
 def test_policy_card_keeps_tool_values() -> None:
@@ -109,4 +211,38 @@ def test_policy_card_fallback_text_matches_spec() -> None:
         "국토부 청년월세 지원: 추가 확인 필요(추가 정보: 부모 포함 가구원 수, "
         "부모 포함 가구 월소득, 부모 포함 가구 재산) / "
         "서울시 청년월세 지원: 자격 충족 가능(월 최대 200,000원)"
+    )
+
+
+@pytest.mark.parametrize("reason_code", [None, "NOT_COMPARABLE"])
+def test_region_fallback_leaves_out_type_label_when_not_compared(reason_code: str | None) -> None:
+    # 거래 유형을 하나만 골랐거나(None) 비교할 수 없으면 전월세 라벨을 뺀다
+    result = load_mock_result("housing_recommend_regions")
+    region = result["data"]["regions"][0]
+    result["data"]["regions"] = [region]
+    region["type_advice"] = {"recommended_type": None, "reason_code": reason_code}
+
+    card = build_region_card(result)
+
+    assert (
+        card["fallbackText"]
+        == "추천 동네 1곳: 1. 동대문구 청량리동(예상 통근 31분, 강점 통근·비용)"
+    )
+
+
+def test_relax_fallback_lists_building_types_when_not_all() -> None:
+    card = build_region_card(
+        _no_result(
+            [
+                {
+                    "path": "conditions.housing.buildingTypes",
+                    "value": ["APT", "OFFICETEL"],
+                    "region_count": 2,
+                }
+            ]
+        )
+    )
+
+    assert card["fallbackText"] == (
+        "조건에 맞는 동네가 없어요. 바꿔 볼 조건: 주택 유형을 아파트·오피스텔로 넓히면 2곳"
     )
