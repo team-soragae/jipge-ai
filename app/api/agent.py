@@ -1,7 +1,7 @@
 """Agent 대화 API. (Part: 에이전트 / 담당: 소민)
 
 턴을 접수하고(POST), 턴 이벤트를 SSE로 보낸다(GET). 이벤트는 Valkey Streams를 거친다.
-Gemini로 Task를 고르고(실패하면 키워드) 목업 Tool 결과로 카드를 보낸다.
+Gemini로 Task를 고르고(실패하면 키워드) 대화 조건으로 Tool을 실행해 카드를 보낸다.
 Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 사용자 JWT는 세션 쿠키에서 꺼내 넘긴다.
 """
 
@@ -17,15 +17,15 @@ from pydantic.alias_generators import to_camel
 from ulid import ULID
 
 from app.agent.cards import build_policy_card, build_region_card
-from app.agent.condition_text import add_condition_text
+from app.agent.condition_text import add_condition_text, add_rent_type_text, ask_missing
 from app.agent.conditions import update_state
 from app.agent.intent import TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm
+from app.agent.tool_runner import run_tool, today_kst
 from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
 from app.clients import spring
 from app.clients.valkey import get_valkey
 from app.core.exceptions import NotFoundError
-from app.tools.mock_results import load_mock_result
 
 router = APIRouter(tags=["agent"])
 
@@ -58,7 +58,7 @@ class CreateTurnResponse(CamelModel):
     events_url: str
 
 
-# Task별 목업 Tool 이름, 카드 함수, 카드 뒤에 보낼 고정 문장(M1 임시)
+# Task별 Tool 이름, 카드 함수, 카드 뒤에 보낼 고정 문장
 # 수치는 카드에만 둔다. 문장에는 넣지 않는다(NFR-014).
 TASK_HANDLERS: dict[TaskName, tuple[str, Callable[[dict[str, Any]], dict[str, Any]], str]] = {
     TaskName.RECOMMEND_REGIONS: (
@@ -117,24 +117,30 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
     results: list[dict[str, Any]] = []
     try:
         intent = await extract_intent(text, get_intent_llm())
+        # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
+        state = update_state(turn["state"], text, intent)
         handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
         if handler is None:
             answer = UNSUPPORTED_TEXT
         else:
             tool_name, build_card, answer = handler
-            tool_result = load_mock_result(tool_name)
-            component = _card_event(build_card(tool_result))
-            await publish_event(key, "card", component)
-            components.append(component)
-            # M1 목업은 Tool 입력이 없다. input은 빈 dict로 보낸다
-            results.append(
-                {
-                    "resultId": component["resultId"],
-                    "tool": RESULT_TOOL_NAMES[tool_name],
-                    "input": {},
-                    "output": tool_result,
-                }
-            )
+            run = await run_tool(tool_name, state.get("conditions") or {}, today_kst())
+            if run.called:
+                component = _card_event(build_card(run.result))
+                await publish_event(key, "card", component)
+                components.append(component)
+                results.append(
+                    {
+                        "resultId": component["resultId"],
+                        "tool": RESULT_TOOL_NAMES[tool_name],
+                        "input": run.saved_input,
+                        "output": run.result,
+                    }
+                )
+                answer = add_rent_type_text(answer, run.result["assumptions"])
+            else:
+                # Tool을 부르지 않았으니 카드도 저장할 결과도 없다(공통 계약 7.4절)
+                answer = ask_missing(run.result["missing_fields"])
         answer = add_condition_text(answer, turn["state"], text, intent)
         for piece in _split_tokens(answer):
             await asyncio.sleep(TOKEN_DELAY_SECONDS)
@@ -146,7 +152,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
             "results": results,
             "supersedes": [],
             "baseStateVersion": turn["stateVersion"],
-            "state": update_state(turn["state"], text, intent),
+            "state": state,
             "trace": {},
             "timings": {},
         }

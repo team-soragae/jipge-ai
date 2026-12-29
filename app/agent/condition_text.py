@@ -84,3 +84,30 @@ def add_condition_text(answer: str, state: dict[str, Any], text: str, intent: In
             "지금 실제 조건인가요? 맞으면 '만약' 같은 말을 빼고 다시 질문해 주세요."
         )
     return answer
+
+
+# 지역추천에 꼭 필요한 조건을 물을 때 쓰는 이름
+MISSING_NAMES = {
+    "conditions.work.address": "직장 위치(지하철역이나 동 이름)",
+    "conditions.commute.maxMinutes": "최대 통근 시간",
+    "conditions.budget.depositMaxKrw": "보증금 상한",
+    "conditions.budget.monthlyRentMaxKrw": "월세 상한",
+    "conditions.housing.rentTypes": "거래 유형(전세·월세)",
+}
+
+
+def ask_missing(missing_fields: list[dict[str, Any]]) -> str:
+    """조건이 부족해 추천하지 못했다고 알리고, 필요한 조건을 묻는다."""
+    names = ", ".join(MISSING_NAMES[field["path"]] for field in missing_fields)
+    # 조건만 말하면 아직 이어서 추천하지 못한다. 추천 요청과 함께 말하도록 안내한다
+    return (
+        f"지역을 추천하려면 조건이 더 필요해요: {names}\n"
+        "이 조건을 넣어서 '지역 추천해줘'라고 다시 말씀해 주세요."
+    )
+
+
+def add_rent_type_text(answer: str, assumptions: list[dict[str, Any]]) -> str:
+    """거래 유형을 코드가 월세로 정했으면 답변에 알린다."""
+    if any(a["reason_code"] == "ADAPTER_DERIVED_MONTHLY_RENT" for a in assumptions):
+        return f"{answer}\n거래 유형을 말씀하지 않으셔서 월세로 찾았어요."
+    return answer

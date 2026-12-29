@@ -7,9 +7,13 @@ from typing import Any
 
 import pytest
 
+from app.agent import tool_runner
 from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.api import agent
 from app.api.agent import UNSUPPORTED_TEXT, _run_turn, _split_tokens
+from app.schemas.tool_result import ToolResult
+from app.tools.mock_results import load_mock_result
+from app.tools.registry import get_tool
 
 
 @pytest.mark.parametrize(
@@ -58,7 +62,19 @@ def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         "fail": [],
         "state": [],
         "answer": [],
+        "results": [],
+        "tool_inputs": [],
     }
+
+    class FakeHousingTool:  # 지역추천은 DB가 필요해 가짜로 바꾼다. 정책은 실제 Tool이 돈다
+        async def ainvoke(self, tool_input: dict[str, Any]) -> ToolResult[Any]:
+            calls["tool_inputs"].append(tool_input)
+            return ToolResult[Any](**load_mock_result("housing_recommend_regions"))
+
+    def fake_get_tool(name: str) -> Any:
+        return FakeHousingTool() if name == "housing_recommend_regions" else get_tool(name)
+
+    monkeypatch.setattr(tool_runner, "get_tool", fake_get_tool)
 
     async def fake_publish(key: str, event: str, data: dict[str, Any]) -> None:
         calls["events"].append((event, data))
@@ -67,6 +83,7 @@ def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         calls["complete"].append((turn_id, turn_token))
         calls["state"].append(report["state"])
         calls["answer"].append(report["assistantMessage"])
+        calls["results"].append(report["results"])
         return {"assistantMessageId": "m_1", "stateVersion": 4}
 
     async def fake_fail(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
@@ -81,6 +98,15 @@ def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     return calls
 
 
+# 지역추천에 꼭 필요한 조건이 모두 있는 state
+READY_STATE = {
+    "conditions": {
+        "work": {"address": "강남역"},
+        "commute": {"maxMinutes": 40},
+        "budget": {"depositMaxKrw": 10_000_000, "monthlyRentMaxKrw": 600_000},
+        "housing": {"rentTypes": ["MONTHLY"]},
+    }
+}
 REGION_CARD = "RegionRecommendationCard"
 POLICY_CARD = "PolicyResultCard"
 
@@ -112,7 +138,7 @@ async def test_run_turn_sends_card_for_intent(
     """의도에 맞는 카드를 보내고 done으로 끝난다. 처리할 수 없으면 카드 없이 안내 문장을 보낸다."""
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
 
-    await _run_turn("key", TURN, text)
+    await _run_turn("key", {**TURN, "state": READY_STATE}, text)
 
     events = run_turn_calls["events"]
     cards = [data["type"] for event, data in events if event == "card"]
@@ -232,3 +258,81 @@ async def test_run_turn_saves_first_condition(run_turn_calls, monkeypatch, state
     assert run_turn_calls["state"] == [
         {"conditions": {"income": {"householdMonthlyKrw": 3_000_000}}}
     ]
+
+
+# ---------------------------------------------------------------------------
+# 대화 조건으로 Tool 실행 (Refs #26)
+# ---------------------------------------------------------------------------
+def llm_with_commute(minutes: str) -> IntentLLM:
+    """통근 시간을 말하며 지역추천을 요청한 것으로 뽑는 가짜 LLM을 만든다."""
+    slot = SlotItem(
+        scope=Scope.CONDITIONS,
+        path=SlotPath.COMMUTE_MAXMINUTES,
+        value=minutes,
+        unit=Unit.MINUTES,
+        period=Period.NONE,
+    )
+
+    async def llm(text: str) -> Intent:
+        return Intent(task=TaskName.RECOMMEND_REGIONS, slots=[slot])
+
+    return llm
+
+
+@pytest.mark.anyio
+async def test_run_turn_uses_condition_from_this_message(run_turn_calls, monkeypatch) -> None:
+    """이번 문장의 조건이 Tool 입력, 저장하는 결과, state에 모두 같게 들어간다."""
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_commute("50"))
+
+    await _run_turn("key", {**TURN, "state": READY_STATE}, "통근 50분으로 다시 추천해줘")
+
+    [tool_input] = run_turn_calls["tool_inputs"]
+    [[result]] = run_turn_calls["results"]
+    [card] = [data for event, data in run_turn_calls["events"] if event == "card"]
+    assert (tool_input["work_address"], tool_input["max_commute_minutes"]) == ("강남역", 50)
+    assert result["input"]["max_commute_minutes"] == 50
+    assert result["resultId"] == card["resultId"]
+    assert run_turn_calls["state"][0]["conditions"]["commute"] == {"maxMinutes": 50}
+
+
+@pytest.mark.anyio
+async def test_run_turn_asks_when_condition_is_missing(run_turn_calls, monkeypatch) -> None:
+    """조건이 부족하면 카드와 결과 없이 묻는다. 이번에 말한 조건은 저장한다."""
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_commute("50"))
+
+    await _run_turn("key", TURN, "통근 50분으로 동네 추천해줘")
+
+    assert (run_turn_calls["tool_inputs"], run_turn_calls["results"]) == ([], [[]])
+    assert "card" not in [event for event, _ in run_turn_calls["events"]]
+    assert run_turn_calls["events"][-1][0] == "done"
+    [answer] = run_turn_calls["answer"]
+    assert "보증금 상한" in answer and "직장 위치" in answer
+    assert "최대 통근 시간" not in answer  # 이미 말한 것은 다시 묻지 않는다
+    assert "찾았어요" not in answer
+    assert run_turn_calls["state"] == [{"conditions": {"commute": {"maxMinutes": 50}}}]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("housing, told", [(None, True), ({"rentTypes": ["MONTHLY"]}, False)])
+async def test_run_turn_tells_assumed_rent_type(run_turn_calls, housing, told) -> None:
+    """거래 유형을 코드가 월세로 정했을 때만 알린다."""
+    state = {"conditions": {**READY_STATE["conditions"], "housing": housing}}
+
+    await _run_turn("key", {**TURN, "state": state}, "동네 추천해줘")
+
+    assert ("월세로 찾았어요" in run_turn_calls["answer"][0]) == told
+
+
+@pytest.mark.anyio
+async def test_run_turn_reports_error_when_tool_fails(run_turn_calls, monkeypatch) -> None:
+    """Tool이 실패하면 성공 답변 없이 error로 끝난다(C5)."""
+
+    async def broken_tool(*args: Any) -> None:
+        raise RuntimeError("Tool 장애")
+
+    monkeypatch.setattr(agent, "run_tool", broken_tool)
+
+    await _run_turn("key", {**TURN, "state": READY_STATE}, "동네 추천해줘")
+
+    assert (run_turn_calls["complete"], run_turn_calls["fail"]) == ([], [("t_1", "turn-token")])
+    assert [event for event, _ in run_turn_calls["events"]] == ["error"]
