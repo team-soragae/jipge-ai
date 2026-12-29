@@ -12,7 +12,13 @@ from typing import Any
 import pytest
 
 from app.agent.cards import build_policy_card
-from app.agent.tool_inputs import POLICY_GROUPS, build_policy_input
+from app.agent.tool_inputs import (
+    HOUSING_PATHS,
+    POLICY_GROUPS,
+    build_housing_input,
+    build_policy_input,
+    find_missing_housing,
+)
 from app.tools.registry import get_tool
 
 TODAY = date(2026, 12, 29)
@@ -91,3 +97,120 @@ def test_single_insured_is_not_filled(income: dict[str, Any], size: int) -> None
     tool_input, assumptions = build_policy_input(conditions, TODAY)
     assert assumptions == []
     assert tool_input["income"].get("insured_household_size") == income.get("insuredHouseholdSize")
+
+
+# ---------------------------------------------------------------------------
+# 지역추천
+# ---------------------------------------------------------------------------
+MONTHLY = {
+    "work": {"address": "강남역"},
+    "commute": {"maxMinutes": 40},
+    "budget": {"depositMaxKrw": 10_000_000, "monthlyRentMaxKrw": 600_000},
+    "housing": {"rentTypes": ["MONTHLY"], "buildingTypes": ["OFFICETEL"], "areaBands": None},
+    "preferences": ["SAFETY", "COMMUTE"],
+}
+HOUSING_SPEC = POLICY_SPEC.with_name("housing_recommend_regions.md")
+
+
+def housing_request(conditions: dict[str, Any]) -> Any:
+    tool_input, _ = build_housing_input(conditions, TODAY)
+    return get_tool("housing_recommend_regions").args_schema(**tool_input)
+
+
+def test_housing_input_moves_values() -> None:
+    request = housing_request(MONTHLY)
+    assert (request.work_address, request.max_commute_minutes) == ("강남역", 40)
+    assert (request.max_deposit_krw, request.max_monthly_rent_krw) == (10_000_000, 600_000)
+    assert (request.rent_types, request.building_types) == (["MONTHLY"], ["OFFICETEL"])
+    assert request.priorities == ["SAFETY", "COMMUTE"]
+    assert request.area_bands is None  # 기본값은 Tool이 정하고 기록한다
+    assert request.execution_context.evaluation_date == TODAY
+
+
+def test_housing_names_match_tool_and_spec() -> None:
+    """입력 이름은 Tool 모델과, 명세에 적힌 경로는 우리 표와 같다."""
+    fields = set(get_tool("housing_recommend_regions").args_schema.model_fields)
+    assert fields == set(HOUSING_PATHS) | {"ranking_method", "execution_context"}
+    in_spec = set(re.findall(r"`(conditions\.\w+\.\w+)`", HOUSING_SPEC.read_text("utf-8")))
+    assert in_spec <= set(HOUSING_PATHS.values())
+
+
+def test_housing_input_keeps_zero_and_drops_empty_list() -> None:
+    conditions = {"budget": {"depositMaxKrw": 0}, "housing": {"areaBands": []}, "preferences": []}
+    tool_input, _ = build_housing_input(conditions, TODAY)
+    assert set(tool_input) == {"max_deposit_krw", "ranking_method", "execution_context"}
+
+
+def test_housing_input_uses_first_three_priorities() -> None:
+    chosen = ["PARK", "COST", "SAFETY", "COMMUTE"]
+    assert housing_request({**MONTHLY, "preferences": chosen}).priorities == chosen[:3]
+
+
+def test_rent_limit_means_monthly_rent() -> None:
+    """월세 상한만 말하면 월세로 보고, 그렇게 본 것을 기록한다."""
+    conditions = {"budget": {"monthlyRentMaxKrw": 600_000}}
+    tool_input, assumptions = build_housing_input(conditions, TODAY)
+    assert tool_input["rent_types"] == ["MONTHLY"]
+    assert [a["reason_code"] for a in assumptions] == ["ADAPTER_DERIVED_MONTHLY_RENT"]
+
+
+@pytest.mark.parametrize("rent_types", [["JEONSE"], ["JEONSE", "MONTHLY"]])
+def test_chosen_rent_type_is_not_changed(rent_types: list[str]) -> None:
+    conditions = {"budget": {"monthlyRentMaxKrw": 600_000}, "housing": {"rentTypes": rent_types}}
+    tool_input, assumptions = build_housing_input(conditions, TODAY)
+    assert (tool_input["rent_types"], assumptions) == (rent_types, [])
+
+
+@pytest.mark.parametrize(
+    "changes, missing",
+    [
+        ({}, []),
+        ({"work": None}, ["conditions.work.address"]),
+        ({"commute": {"maxMinutes": None}}, ["conditions.commute.maxMinutes"]),
+        ({"budget": {"monthlyRentMaxKrw": 600_000}}, ["conditions.budget.depositMaxKrw"]),
+        ({"budget": {"depositMaxKrw": 0, "monthlyRentMaxKrw": 600_000}}, []),
+        ({"budget": {"depositMaxKrw": 10_000_000}}, ["conditions.budget.monthlyRentMaxKrw"]),
+        ({"budget": {"depositMaxKrw": 10_000_000}, "housing": {"rentTypes": ["JEONSE"]}}, []),
+        (
+            {
+                "budget": {"depositMaxKrw": 10_000_000},
+                "housing": {"rentTypes": ["JEONSE", "MONTHLY"]},
+            },
+            ["conditions.budget.monthlyRentMaxKrw"],
+        ),
+        (
+            {"budget": {"depositMaxKrw": 10_000_000}, "housing": None},
+            ["conditions.housing.rentTypes"],
+        ),
+        ({"preferences": [], "housing": {"rentTypes": ["MONTHLY"]}}, []),
+    ],
+    ids=[
+        "다-있음",
+        "직장-없음",
+        "통근-없음",
+        "보증금-없음",
+        "보증금-0원",
+        "월세인데-상한-없음",
+        "전세는-월세-상한-불필요",
+        "둘-다인데-월세-상한-없음",
+        "거래-유형-없음",
+        "선택-조건은-없어도-됨",
+    ],
+)
+def test_find_missing_housing(changes: dict[str, Any], missing: list[str]) -> None:
+    conditions = {**MONTHLY, **changes}
+    tool_input, _ = build_housing_input(conditions, TODAY)
+    assert find_missing_housing(tool_input) == missing
+    if not missing:
+        housing_request(conditions)  # 빠진 게 없다고 했으면 실제 Tool이 받아야 한다
+
+
+def test_find_missing_housing_with_nothing() -> None:
+    """아무 조건도 없으면 늘 필요한 4개를 묻는 순서대로 돌려준다."""
+    tool_input, _ = build_housing_input({}, TODAY)
+    assert find_missing_housing(tool_input) == [
+        "conditions.work.address",
+        "conditions.commute.maxMinutes",
+        "conditions.budget.depositMaxKrw",
+        "conditions.housing.rentTypes",
+    ]

@@ -59,3 +59,66 @@ def _fill_single_insured(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
             "reason_code": "ADAPTER_DERIVED_SINGLE_INSURED",
         }
     ]
+
+
+# 지역추천 입력 이름과 state 경로 (docs/tools/housing_recommend_regions.md 4절)
+HOUSING_PATHS = {
+    "work_address": "conditions.work.address",
+    "max_commute_minutes": "conditions.commute.maxMinutes",
+    "max_deposit_krw": "conditions.budget.depositMaxKrw",
+    "max_monthly_rent_krw": "conditions.budget.monthlyRentMaxKrw",
+    "rent_types": "conditions.housing.rentTypes",
+    "priorities": "conditions.preferences",
+    "building_types": "conditions.housing.buildingTypes",
+    "area_bands": "conditions.housing.areaBands",
+}
+MAX_PRIORITIES = 3
+
+
+def _read_path(conditions: dict[str, Any], path: str) -> Any | None:
+    """`conditions.budget.depositMaxKrw` 같은 경로의 값을 읽는다. 없으면 None."""
+    value: Any = {"conditions": conditions}
+    for key in path.split("."):
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
+def build_housing_input(
+    conditions: dict[str, Any], evaluation_date: date
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """housing_recommend_regions 입력과, 코드가 채운 값의 기록(assumptions)을 만든다.
+
+    모르는 값은 키를 넣지 않는다. 필수 값이 빠졌는지는 find_missing_housing이 찾는다.
+    """
+    values = {name: _read_path(conditions, path) for name, path in HOUSING_PATHS.items()}
+    # 0은 말한 값이라 남긴다. 빈 목록은 고르지 않은 것이라 뺀다
+    tool_input = {name: value for name, value in values.items() if value not in (None, [])}
+    if "priorities" in tool_input:
+        # Tool은 3개까지 받는다. 앞에 있을수록 중요하다
+        tool_input["priorities"] = tool_input["priorities"][:MAX_PRIORITIES]
+    assumptions = _fill_rent_type(tool_input)
+    tool_input["ranking_method"] = "WEIGHTED"  # 지금 Tool이 지원하는 유일한 방식
+    tool_input["execution_context"] = {"evaluation_date": evaluation_date}
+    return tool_input, assumptions
+
+
+def _fill_rent_type(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
+    """거래 유형은 말하지 않고 월세 상한만 말했으면 월세로 본다."""
+    if "rent_types" in tool_input or not tool_input.get("max_monthly_rent_krw"):
+        return []
+    tool_input["rent_types"] = ["MONTHLY"]
+    return [
+        {
+            "path": HOUSING_PATHS["rent_types"],
+            "value": ["MONTHLY"],
+            "reason_code": "ADAPTER_DERIVED_MONTHLY_RENT",
+        }
+    ]
+
+
+def find_missing_housing(tool_input: dict[str, Any]) -> list[str]:
+    """지역추천에 꼭 필요한데 빠진 조건의 state 경로를 찾는다. 다 있으면 []."""
+    required = ["work_address", "max_commute_minutes", "max_deposit_krw", "rent_types"]
+    if "MONTHLY" in tool_input.get("rent_types", []):
+        required.append("max_monthly_rent_krw")
+    return [HOUSING_PATHS[name] for name in required if name not in tool_input]
