@@ -53,10 +53,11 @@ def describe_result(tool_name: str, result: dict[str, Any]) -> str:
     return answer
 
 
-def ask_missing(missing_fields: list[dict[str, Any]]) -> str:
-    """조건이 부족해 추천하지 못했다고 알리고, 필요한 조건을 묻는다."""
+def ask_missing(missing_fields: list[dict[str, Any]], *, in_chat: bool = True) -> str:
+    """조건이 부족해 추천하지 못했다고 알리고, 필요한 조건을 묻는다. 탭에는 말하라고 하지 않는다."""
     names = ", ".join(HOUSING_NAMES[field["path"]] for field in missing_fields)
-    return f"지역을 추천하려면 조건이 더 필요해요: {names}\n이 조건을 {RETRY_REGION}"
+    text = f"지역을 추천하려면 조건이 더 필요해요: {names}"
+    return f"{text}\n이 조건을 {RETRY_REGION}" if in_chat else text
 
 
 def rejected_paths(error: JipgeError) -> list[str]:
@@ -66,20 +67,22 @@ def rejected_paths(error: JipgeError) -> list[str]:
     return ["conditions.work.address"]
 
 
-def explain_error(error: JipgeError) -> str | None:
+def explain_error(error: JipgeError, *, in_chat: bool = True) -> str | None:
     """사용자가 조건을 고치면 되는 오류의 안내 문구. 그런 오류가 아니면 None."""
     if error.code == "INVALID_CONDITION":
-        return "\n".join(_explain_invalid(path) for path in error.detail["paths"])
+        text = "\n".join(_explain_invalid(path) for path in error.detail["paths"])
+        return f"{text}\n확인하고 다시 말씀해 주세요." if in_chat else text
     if error.code == "HOUSING_ADDRESS_AMBIGUOUS":
         candidates = ", ".join(error.detail["candidates"])
-        return f"{error.message}\n후보: {candidates}\n구 이름까지 {RETRY_REGION}"
+        text = f"{error.message}\n후보: {candidates}"
+        return f"{text}\n구 이름까지 {RETRY_REGION}" if in_chat else text
     if error.code in ("HOUSING_ADDRESS_NOT_FOUND", "HOUSING_ADDRESS_OUT_OF_RANGE"):
-        return f"{error.message}\n직장 위치를 {RETRY_REGION}"
+        return f"{error.message}\n직장 위치를 {RETRY_REGION}" if in_chat else error.message
     return None
 
 
 def _explain_invalid(path: str) -> str:
     if path in RANGE_TEXTS:
-        return f"{RANGE_TEXTS[path]} 다시 말씀해 주세요."
+        return RANGE_TEXTS[path]
     name = HOUSING_NAMES.get(path) or FIELD_LABELS.get(path) or "입력한 조건"
-    return f"{name} 값을 사용할 수 없어요. 확인하고 다시 말씀해 주세요."
+    return f"{name} 값을 사용할 수 없어요."

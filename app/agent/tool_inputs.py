@@ -83,6 +83,24 @@ def _read_path(conditions: dict[str, Any], path: str) -> Any | None:
     return value
 
 
+def housing_form_to_conditions(form: dict[str, Any]) -> dict[str, Any]:
+    """지역추천 탭이 보낸 값(workAddress 등)을 대화 조건과 같은 모양으로 바꾼다.
+
+    그래야 탭과 채팅이 같은 함수로 입력을 만들고 검사한다. 모르는 이름은 쓰지 않는다.
+    """
+    conditions: dict[str, Any] = {}
+    for name, value in form.items():
+        path = HOUSING_PATHS.get(to_snake(name))
+        if path is None:
+            continue
+        _, *parents, last = path.split(".")
+        target = conditions
+        for key in parents:
+            target = target.setdefault(key, {})
+        target[last] = value
+    return conditions
+
+
 def build_housing_input(
     conditions: dict[str, Any], evaluation_date: date
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
