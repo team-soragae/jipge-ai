@@ -72,7 +72,8 @@ def _drop_blank_entries(value: Any) -> Any:
     """
     if not isinstance(value, list) or not value:
         return value
-    content_keys = [k for k in ENTRY_KEYS if k != "holderType"]  # 유형만 있고 실제 등기 내용이 없다면 빈 항목으로 취급
+    # 유형만 있고 실제 등기 내용이 없다면 빈 항목으로 취급
+    content_keys = [k for k in ENTRY_KEYS if k != "holderType"]
     return [e for e in value if any(e.get(k) is not None for k in content_keys)] or None
 
 

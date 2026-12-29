@@ -98,6 +98,7 @@ def _blank_to_none(value: Any) -> Any:
         return value.strip() or None
     return value
 
+
 # 타입 별칭
 # BeforeValidator: Pydantic의 타입 변환 및 검증 전에 실행할 사용자 정의 함수 지정
 _Text = Annotated[str | None, Field(max_length=200), BeforeValidator(_blank_to_none)]
