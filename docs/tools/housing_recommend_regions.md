@@ -1,6 +1,6 @@
-# `housing_recommend_regions` Tool 입출력 명세 v0.4
+# `housing_recommend_regions` Tool 입출력 명세 v0.6
 
-> v0.1은 소민이 기존 혜빈 명세를 공통 계약에 맞춰 옮긴 초안이다. v0.2는 혜빈이 지역추천 설계서 v1.0에서 정한 면적 입력·통근 계산·전세·월세 비교·완화 제안·카드 문구를 반영했다. v0.3은 구현(ai #41)에 맞춰 직장 위치를 주소 대신 지하철역·구·동으로 받도록 바꾸고(외부 API 없음), 결과에 통근 기준(`work_location`)과 오류 코드를 정리했다. v0.4는 전세·월세 추천(ai #42)을 채웠다.
+> v0.1은 소민이 기존 혜빈 명세를 공통 계약에 맞춰 옮긴 초안이다. v0.2는 혜빈이 지역추천 설계서 v1.0에서 정한 면적 입력·통근 계산·전세·월세 비교·완화 제안·카드 문구를 반영했다. v0.3은 구현(ai #41)에 맞춰 직장 위치를 주소 대신 지하철역·구·동으로 받도록 바꾸고(외부 API 없음), 결과에 통근 기준(`work_location`)과 오류 코드를 정리했다. v0.4는 전세·월세 추천(ai #42)을 채웠다. v0.5는 조건을 바꿔 다시 추천할 때의 규칙(ai #43)을 적었다. v0.6은 카드 필드와 완화 제안 문장을 구현(ai #70)에 맞췄다.
 >
 > 후보 필터, 통근 시간, 점수·가중치, 전세·월세 추천, 완화 제안의 규칙과 이유는 jipge-docs [지역추천 설계서 v1.0](https://github.com/team-soragae/jipge-docs/blob/main/design/집게-지역추천-설계서-v1.0.md)에 있다. 이 문서는 Tool이 주고받는 형식만 정한다.
 
@@ -9,7 +9,7 @@
 | 항목 | 내용 |
 | --- | --- |
 | 담당자 | 혜빈 |
-| 상태 | v0.4 (ai #41·#42 구현 반영) |
+| 상태 | v0.5 (ai #41·#42·#43 반영) |
 | 관련 Agent Task | `RECOMMEND_REGIONS` |
 | 관련 REQ·NFR·D | REQ-024~031, D-10·12·25~29·33, NFR-018·035 |
 | 회원 전용 | 아니요 |
@@ -99,6 +99,25 @@ M1 목업(`app/tools/mocks/housing_recommend_regions.json`)의 기본 우선순�
 - `data_version`: 시세·지표 snapshot 버전
 - 기준일: `execution_context.evaluation_date`
 
+### 5.1 조건 바꿔 다시 추천 (ai #43, 2026-12-28)
+
+사용자가 "통근 50분으로 다시", "보증금 1억까지"처럼 조건을 바꾸거나 완화 제안 버튼을 누르면 Tool을 다시 부른다.
+
+| 단계 | 담당 | 내용 |
+| --- | --- | --- |
+| 1. 바뀐 조건 반영 | Runtime(소민) | `conditions.update`로 state에 병합한다. 보낸 필드만 바꾸고, `null`이면 지운다. 바꾸지 않은 조건은 그대로 둔다 |
+| 2. Tool 입력 만들기 | Runtime(소민) | 병합한 state **전체**로 `HousingRecommendRequest`를 다시 만든다(3절·4절). 다른 Tool과 같은 방식으로 맞춘다 |
+| 3. 다시 계산 | Tool(혜빈) | 받은 조건 전체로 처음부터 계산한다(5절 1~8). 이전 호출 결과를 기억하지 않는다 |
+
+- **Tool은 상태를 갖지 않는다.** 같은 조건·같은 데이터·같은 규칙이면 몇 번을 불러도 같은 결과다. 이전 호출과 섞이지 않는다.
+- 바뀐 부분만 다시 계산하지 않는 이유: 점수가 **남은 후보 안의 백분위**라서 조건 하나가 바뀌어 후보가 달라지면 모든 동의 점수와 순위가 같이 바뀐다. 일부만 고치면 처음부터 계산한 결과와 달라질 수 있다.
+- 다시 계산해도 느려지지 않는 이유: 가장 오래 걸리는 통근 계산은 직장 위치가 같으면 통근 캐시(5절)를 그대로 쓴다. 예산·면적·유형·우선순위만 바꾸면 DB 조회와 순위 계산만 다시 한다.
+- 완화 제안(6.2)의 `path`는 state 경로와 같고 `value`는 바꾼 뒤의 전체 값이다. 제안 버튼이 `path`·`value`를 그대로 `conditions.update`로 보내고 Tool을 다시 부르면, 결과의 `candidate_count`가 제안의 `region_count`와 같다(같은 데이터·규칙일 때).
+- 확인한 테스트
+  - `tests/domains/housing/test_ranking.py`: `test_commute_area_building_suggestions_match_rerun`, `test_rent_and_deposit_suggestions_match_rerun` (제안 5종을 적용해 다시 계산하면 `region_count`와 같음)
+  - `tests/domains/housing/test_service.py`: `test_same_conditions_give_same_result`, `test_tool_does_not_remember_previous_call`
+  - 실제 데이터(12/27, 로컬 DB): 결과 없음 조건에서 나온 제안 5개를 적용해 다시 부르니 모두 `region_count`와 같았다
+
 ## 6. ToolResult 출력
 
 | `data` 필드 | 타입 | 필수 | 단위·enum | 설명 |
@@ -185,18 +204,29 @@ M1 목업(`app/tools/mocks/housing_recommend_regions.json`)의 기본 우선순�
 
 ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이 매핑한다.
 
+`props` 필드(camelCase, Card Adapter `app/agent/cards.py`):
+
+| 필드 | 원본 |
+| --- | --- |
+| `regions[]` | `rank`, `bjdCode`, `sigunguCode`, `sigunguName`, `dongName`, `commuteMinutes`, `marketPrices[]`(`rentType`, `depositKrw`, `monthlyRentKrw`, `priceBasis`, `sampleCount`, `estimateRange`), `typeAdvice`(`recommendedType`, `reasonCode`, `conversionRate`, `baseRate`, `baseMonth`), `strengthFactors` |
+| `relaxSuggestions[]` | `path`, `value`, `regionCount`. 결과 없음일 때만 있다. 버튼은 `path`·`value`를 `conditions.update`로 그대로 보낸다 |
+| `workLocation` | `work_location`의 `kind`, `label` ("강남역 기준" 표시용) |
+| `evaluationDate` | `basis.evaluation_date` |
+
+`method`, `candidate_count`, `applied_weights`, `missing_factors`는 카드에 넣지 않는다.
+
 `fallbackText` 템플릿:
 
 | 경우 | 템플릿 |
 | --- | --- |
 | 결과 있음 | `추천 동네 {n}곳: 1. {구} {동}(예상 통근 {분}분[, 강점 {강점 라벨}][, {전월세 라벨}]) / 2. …` (최대 5개) |
-| 결과 없음, 제안 있음 | `조건에 맞는 동네가 없어요. 바꿔 볼 조건: {조건 라벨} {새 값}이면 {n}곳 / …` |
+| 결과 없음, 제안 있음 | `조건에 맞는 동네가 없어요. 바꿔 볼 조건: {조건 문장} {n}곳 / …` |
 | 결과 없음, 제안 없음 | `조건에 맞는 동네를 찾지 못했어요. 예산이나 통근 조건을 바꿔 다시 찾아 주세요.` |
 
 - `[ ]` 부분은 값이 없으면 뺀다. 강점이 없으면 강점을, 거래 유형을 하나만 골랐거나 `NOT_COMPARABLE`이면 전월세 라벨을 뺀다.
 - 강점 라벨: `COMMUTE` 통근, `COST` 비용, `SAFETY` 안전, `CONVENIENCE` 편의시설, `PARK` 공원. 2개면 `·`로 잇는다.
 - 전월세 라벨: `MARKET_JEONSE` 전세 유리, `MARKET_MONTHLY` 월세 유리, `SIMILAR` 전월세 비슷, `ONLY_JEONSE_FITS` 전세만 예산 내, `ONLY_MONTHLY_FITS` 월세만 예산 내.
-- 조건 라벨과 새 값: `최대 통근 50분`, `면적 40~60㎡ 추가`, `주택 유형 아파트·오피스텔 추가`, `월세 상한 55만원`, `보증금 상한 1억 1,000만원`.
+- 조건 문장: `최대 통근 50분이면`, `면적을 20㎡ 이하·20~40㎡·40~60㎡로 넓히면`, `주택 유형을 전체로 넓히면`, `월세 상한 55만원이면`, `보증금 상한 1억 1,000만원이면`. 면적·유형 제안의 `value`는 바꾼 뒤의 전체 목록이라 추가한 값만 따로 쓰지 않고 전체 목록으로 적는다. 만원 단위가 아닌 금액은 `333,333원`처럼 원 그대로 쓴다.
 - 사용자 주소와 예산 원값은 넣지 않는다(공통 계약 7.1).
 - `[담당자 확인 필요]` 카드의 통근 시간을 "예상"으로 표시할지 범위로 표시할지(용현, 프론트 작업 때 결정, 설계서 4.4 ②). 범위로 정하면 템플릿의 `예상 통근 {분}분`도 같이 바꾼다.
 
@@ -207,7 +237,7 @@ ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이
 ```
 
 ```text
-조건에 맞는 동네가 없어요. 바꿔 볼 조건: 최대 통근 50분이면 3곳 / 면적 40~60㎡ 추가하면 2곳
+조건에 맞는 동네가 없어요. 바꿔 볼 조건: 최대 통근 50분이면 3곳 / 면적을 20㎡ 이하·20~40㎡·40~60㎡로 넓히면 2곳
 ```
 
 ## 8. LLM Summary
@@ -303,6 +333,7 @@ INPUT 오류 3개(`HOUSING_ADDRESS_*`)는 모두 422다. 직장 위치 찾기와
 - [ ] 동점 처리로 같은 입력에 같은 순위
 - [ ] LLM 재정렬이 후보·수치를 변경하지 않음
 - [ ] `NO_RESULT`와 완화 제안 순서·멈추는 값
+- [ ] 완화 제안을 적용해 다시 부르면 `candidate_count`가 `region_count`와 같음, 같은 조건이면 같은 결과 (5.1)
 - [ ] `fallbackText` 500자 이내, 주소·예산 원값 없음
 - [ ] `[담당자 확인 필요]` 정렬 비교 평가 지표(평가 데이터셋 작업, 설계서 8)
 - [ ] `[담당자 확인 필요]` 알고리즘 구현(ai #41·#42) 중 바뀌는 출력 필드 세부
@@ -316,3 +347,5 @@ INPUT 오류 3개(`HOUSING_ADDRESS_*`)는 모두 422다. 직장 위치 찾기와
 | 2026-12-27 | v0.3 | ai #41 구현 반영: 직장 위치를 지하철역·구·동으로 받고 외부 지오코딩을 쓰지 않음(4.1), `work_location` 출력 추가, 오류 코드 정리(`HOUSING_ADDRESS_AMBIGUOUS` 추가, `EXTERNAL_API_ERROR` 삭제, `UPSTREAM_UNAVAILABLE`·`BAD_REQUEST` 추가), `RERANKED` 미지원 표시, 내부 점수 미포함 확정, `TypeAdvice`는 #42에서 채움 | 혜빈 / - |
 | 2026-12-27 | v0.3 | PR 리뷰 반영(소민): 못 찾음 안내를 "지하철역이나 동 이름(예: 강남역, 역삼동)"으로 바꿈(구만 말하면 못 찾으므로), 겹치는 법정동 후보에 같은 이름의 행정동이 있는 구도 넣음(4.1) | 혜빈 / - |
 | 2026-12-27 | v0.4 | ai #42 구현 반영: `TypeAdvice` 채움(전환율 소수 둘째 자리, 금리·기준 월은 비교했을 때만), 같은 조합 여러 개일 때 고르는 순서(6.1) | 혜빈 / - |
+| 2026-12-28 | v0.5 | ai #43: 조건 바꿔 다시 추천(5.1). 병합·입력 만들기는 Runtime, Tool은 상태 없이 전체 조건으로 다시 계산, 완화 제안 적용 결과 확인 테스트, 검수 기준 1줄 추가 | 혜빈 / - |
+| 2026-12-29 | v0.6 | ai #70: 7절 `props` 필드 표 추가(전환율·금리·기준 월, `workLocation`, `relaxSuggestions` camelCase), 완화 제안 문장을 전체 목록 기준으로 바꿈, 카드 = Tool 결과 테스트 | 혜빈 / - |
