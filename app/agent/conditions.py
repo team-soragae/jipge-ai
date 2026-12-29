@@ -41,6 +41,22 @@ def choose_changes(text: str, intent: Intent) -> dict[SlotPath, Any]:
     return collect_slots(intent.slots, Scope.CONDITIONS)
 
 
+def choose_unsure(text: str, intent: Intent) -> dict[SlotPath, Any]:
+    """가정하는 말이 있어 저장하지 않았지만, LLM은 실제 조건으로 뽑은 것. 사용자에게 묻는다."""
+    if intent.task in TASKS_SAVING_CONDITIONS and sounds_hypothetical(text):
+        return collect_slots(intent.slots, Scope.CONDITIONS)
+    return {}
+
+
+def only_new(conditions: dict[str, Any], changes: dict[SlotPath, Any]) -> dict[SlotPath, Any]:
+    """이미 저장된 값과 다른 것만 남긴다. 같은 조건을 다시 말하면 바뀐 것이 아니다."""
+    return {
+        path: value
+        for path, value in changes.items()
+        if merge_conditions(conditions, {path: value}) != conditions
+    }
+
+
 def update_state(state: dict[str, Any], text: str, intent: Intent) -> dict[str, Any]:
     """완료 보고에 넣을 state를 만든다. 저장할 조건이 없으면 받은 state를 그대로 돌려준다.
 

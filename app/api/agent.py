@@ -17,6 +17,7 @@ from pydantic.alias_generators import to_camel
 from ulid import ULID
 
 from app.agent.cards import build_policy_card, build_region_card
+from app.agent.condition_text import add_condition_text
 from app.agent.conditions import update_state
 from app.agent.intent import TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm
@@ -134,6 +135,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
                     "output": tool_result,
                 }
             )
+        answer = add_condition_text(answer, turn["state"], text, intent)
         for piece in _split_tokens(answer):
             await asyncio.sleep(TOKEN_DELAY_SECONDS)
             await publish_event(key, "token", {"text": piece})

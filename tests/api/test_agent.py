@@ -52,7 +52,13 @@ async def broken_llm(text: str) -> Intent:
 @pytest.fixture
 def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """Valkey와 Spring을 가짜로 바꾸고, 보낸 이벤트와 보고를 모은다."""
-    calls: dict[str, list[Any]] = {"events": [], "complete": [], "fail": [], "state": []}
+    calls: dict[str, list[Any]] = {
+        "events": [],
+        "complete": [],
+        "fail": [],
+        "state": [],
+        "answer": [],
+    }
 
     async def fake_publish(key: str, event: str, data: dict[str, Any]) -> None:
         calls["events"].append((event, data))
@@ -60,6 +66,7 @@ def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def fake_complete(turn_id: str, turn_token: str, report: dict[str, Any]) -> dict:
         calls["complete"].append((turn_id, turn_token))
         calls["state"].append(report["state"])
+        calls["answer"].append(report["assistantMessage"])
         return {"assistantMessageId": "m_1", "stateVersion": 4}
 
     async def fake_fail(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
@@ -183,6 +190,13 @@ async def test_run_turn_saves_real_condition(run_turn_calls, monkeypatch) -> Non
             "pendingQuestion": None,
         }
     ]
+    # 답변에 무엇이 바뀌었는지 적는다. 소득 금액은 적지 않는다
+    [answer] = run_turn_calls["answer"]
+    assert answer.startswith("조건을 반영했어요: 월 소득\n\n")
+    assert "300" not in answer
+    # 화면에 보낸 조각과 저장한 답변이 같다
+    tokens = [data["text"] for event, data in run_turn_calls["events"] if event == "token"]
+    assert "".join(tokens) == answer
 
 
 @pytest.mark.anyio
