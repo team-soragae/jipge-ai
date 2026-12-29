@@ -40,7 +40,7 @@ def llm_returning(task: TaskName) -> IntentLLM:
     """항상 같은 Task를 고르는 가짜 LLM을 만든다."""
 
     async def llm(text: str) -> Intent:
-        return Intent(task=task)
+        return Intent(task=task, slots=[])
 
     return llm
 
@@ -68,6 +68,8 @@ def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(agent.spring, "complete_turn", fake_complete)
     monkeypatch.setattr(agent.spring, "fail_turn", fake_fail)
     monkeypatch.setattr(agent, "TOKEN_DELAY_SECONDS", 0)
+    # .env에 키가 있어도 테스트에서 실제 Gemini를 부르지 않는다
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: None)
     return calls
 
 
@@ -100,7 +102,7 @@ async def test_run_turn_sends_card_for_intent(
     expected_card: str | None,
 ) -> None:
     """의도에 맞는 카드를 보내고 done으로 끝난다. 처리할 수 없으면 카드 없이 안내 문장을 보낸다."""
-    monkeypatch.setattr(agent, "INTENT_LLM", llm)
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
 
     await _run_turn("key", TURN, text)
 

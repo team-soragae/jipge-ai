@@ -1,7 +1,7 @@
 """Agent 대화 API. (Part: 에이전트 / 담당: 소민)
 
 턴을 접수하고(POST), 턴 이벤트를 SSE로 보낸다(GET). 이벤트는 Valkey Streams를 거친다.
-M1은 키워드로 Task를 고르고 목업 Tool 결과로 카드를 보낸다. LLM은 아직 없다.
+Gemini로 Task를 고르고(실패하면 키워드) 목업 Tool 결과로 카드를 보낸다.
 Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 사용자 JWT는 세션 쿠키에서 꺼내 넘긴다.
 """
 
@@ -17,7 +17,8 @@ from pydantic.alias_generators import to_camel
 from ulid import ULID
 
 from app.agent.cards import build_policy_card, build_region_card
-from app.agent.intent import IntentLLM, TaskName, extract_intent
+from app.agent.intent import TaskName, extract_intent
+from app.agent.intent_llm import get_intent_llm
 from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
 from app.clients import spring
 from app.clients.valkey import get_valkey
@@ -69,7 +70,6 @@ TASK_HANDLERS: dict[TaskName, tuple[str, Callable[[dict[str, Any]], dict[str, An
         "지원정책 자격을 확인했어요. 카드에서 조건별 결과를 확인해 보세요.",
     ),
 }
-INTENT_LLM: IntentLLM | None = None  # 모델을 정하기 전이라 None이고, None이면 키워드로만 분류한다
 
 # 완료·실패 보고 results[].tool에 넣는 저장 이름. Tool 함수 이름과 다르다
 # (공통 Tool 계약 7.3절, 테이블 정의서 analysis_results.tool)
@@ -114,7 +114,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
     # (backend TurnService resolveResultId: 없으면 null로 저장 → 상세 조회·핀 불가)
     results: list[dict[str, Any]] = []
     try:
-        intent = await extract_intent(text, INTENT_LLM)
+        intent = await extract_intent(text, get_intent_llm())
         handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
         if handler is None:
             answer = UNSUPPORTED_TEXT
