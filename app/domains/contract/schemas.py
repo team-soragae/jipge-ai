@@ -1,8 +1,9 @@
 """계약 서류 OCR · 위험 분석 입출력 스키마. (담당: 화영)"""
 
-from typing import Any
+from datetime import date
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 
@@ -84,6 +85,101 @@ class DocumentResponse(_CamelModel):
     issued_date_warning: bool = Field(description="발급 1개월 초과")
     expires_at: str
     failure_code: str | None = Field(default=None, description="FAILED일 때 이유")
+
+
+# ---------------------------------------------------------------------------
+# 추출값 확인·수정 (ai #63)
+# ---------------------------------------------------------------------------
+
+
+def _blank_to_none(value: Any) -> Any:
+    """입력칸을 비우면 빈 문자열이 온다. "값 없음"(null)과 같게 다룬다."""
+    if isinstance(value, str):
+        return value.strip() or None
+    return value
+
+# 타입 별칭
+# BeforeValidator: Pydantic의 타입 변환 및 검증 전에 실행할 사용자 정의 함수 지정
+_Text = Annotated[str | None, Field(max_length=200), BeforeValidator(_blank_to_none)]
+_Date = Annotated[date | None, BeforeValidator(_blank_to_none)]
+
+
+class RegistryEntry(_CamelModel):
+    """등기 한 건 (설계서 4.1절). 모르는 칸은 비워 둘 수 있다."""
+
+    rank_no: _Text = Field(default=None, description="순위번호 (예: 3, 3-1)")
+    registered_at: _Date = Field(default=None, description="접수일 (YYYY-MM-DD)")
+    holder: _Text = Field(default=None, description="권리자 이름")
+    holder_type: Literal["PERSON", "CORPORATION"] | None = None
+
+
+class MortgageEntry(RegistryEntry):
+    """근저당 한 건. 채권최고액이 더 있다."""
+
+    max_claim_krw: int | None = Field(
+        default=None, ge=0, le=1_000_000_000_000, strict=True, description="채권최고액(원)"
+    )
+
+
+# 특정 항목(key)의 값을 수정하기 위한 데이터 모델
+# 항목 key마다 값의 형식이 다르다. value는 꼭 보내야 하고, null은 "비움"이다
+class TextFieldUpdate(BaseModel):
+    key: Literal["uniqueNo", "address", "buildingUse"]
+    value: _Text
+
+
+class IssuedDateUpdate(BaseModel):
+    key: Literal["issuedDate"]
+    value: _Date
+
+
+class AreaUpdate(BaseModel):
+    key: Literal["exclusiveArea"]
+    value: float | None = Field(gt=0, le=100_000, strict=True, description="전용면적(㎡)")
+
+
+class EntriesUpdate(BaseModel):
+    key: Literal[
+        "owners",
+        "provisionalSeizures",
+        "seizures",
+        "auctions",
+        "trusts",
+        "provisionalRegistrations",
+        "jeonseRights",
+        "leaseRegistrations",
+    ]
+    value: list[RegistryEntry] | None = Field(max_length=100, description="빈 목록은 해당 없음")
+
+
+class MortgagesUpdate(BaseModel):
+    key: Literal["mortgages"]
+    value: list[MortgageEntry] | None = Field(max_length=100, description="빈 목록은 해당 없음")
+
+
+# FieldUpdate는 서로 다른 데이터 형식을 가진 여러 수정 요청 모델을 하나로 묶고,
+# key라는 식별자를 이용해 Pydantic이 올바른 모델을 자동으로 선택하도록 만든 타입 별칭
+FieldUpdate = Annotated[
+    TextFieldUpdate | IssuedDateUpdate | AreaUpdate | EntriesUpdate | MortgagesUpdate,
+    Field(discriminator="key"),
+]
+
+
+class UpdateFieldsRequest(_CamelModel):
+    """여러 필드의 수정 내용을 하나의 JSON 요청으로 묶어서 서버에 전달하는 일괄 수정 요청 모델
+
+    확인·수정 요청. 보낸 항목만 바꾸고, 보내지 않은 항목은 그대로 둔다.
+    GET으로 받은 fields[]를 고쳐서 그대로 보내도 된다. source·status는 서버가 정하므로 무시한다.
+    """
+
+    fields: list[FieldUpdate] = Field(min_length=1, max_length=50)
+
+
+class UpdateFieldsResponse(_CamelModel):
+    """확인·수정 응답 (API 명세 PUT /ai/v1/documents/{documentId}/fields)."""
+
+    missing_required: list[str] = Field(description="비어 있는 필수 항목 key")
+    issued_date_warning: bool = Field(description="발급 1개월 초과")
 
 
 class AnalyzeRequest(_CamelModel):

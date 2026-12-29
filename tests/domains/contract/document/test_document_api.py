@@ -1,4 +1,4 @@
-"""등기부 API 흐름 테스트: 업로드 → 조회 / 취소. (확인·수정·분석 진행은 #63)
+"""등기부 API 흐름 테스트: 업로드 → 조회 → 확인·수정 → 분석 진행 / 취소.
 
 Valkey는 메모리 저장소(conftest), 실행 이벤트와 Spring 저장은 가짜 함수로 바꾼다.
 모든 값은 합성 데이터다.
@@ -37,13 +37,17 @@ def events(monkeypatch: pytest.MonkeyPatch, valkey) -> list[tuple[str, dict[str,
     async def fake_publish_run_error(key: str, exc: Exception) -> None:
         sent.append(("error", {}))
 
-    async def fake_complete_run(report: dict[str, Any]) -> dict[str, Any]:
+    async def fake_accept_run(jwt: str | None) -> dict[str, Any]:
+        return {"runToken": "run-token", "subject": {"type": "MEMBER", "id": "1"}}
+
+    async def fake_complete_run(report: dict[str, Any], run_token: str) -> dict[str, Any]:
         sent.append(("spring", report))
         return {"resultIds": [report["results"][0]["resultId"]]}
 
     monkeypatch.setattr(service, "start_run", fake_start_run)
     monkeypatch.setattr(service, "publish_event", fake_publish_event)
     monkeypatch.setattr(service, "publish_run_error", fake_publish_run_error)
+    monkeypatch.setattr(service.spring, "accept_run", fake_accept_run)
     monkeypatch.setattr(service.spring, "complete_run", fake_complete_run)
     return sent
 
@@ -201,13 +205,15 @@ def test_cannot_cancel_while_analyzing(member, events, valkey):
 
 
 # ---------------------------------------------------------------------------
-# 분석 진행 (아직 M1 목업, #63에서 실제 검사를 붙임)
+# 분석 진행 (검사는 실제, 결과는 아직 M1 목업)
 # ---------------------------------------------------------------------------
 
 
-def test_analyze_mock_still_works(member, events):
-    """옮긴 뒤에도 분석 진행 목업이 Spring 저장까지 이어지는지만 확인한다."""
-    response = member.post("/ai/v1/documents/doc_any/analyze", json={})
+def test_analyze_saves_to_spring(member, events):
+    """필수 항목이 있으면 분석이 Spring 저장까지 이어진다."""
+    document_id = _uploaded(member)
+
+    response = member.post(f"/ai/v1/documents/{document_id}/analyze", json={})
 
     assert response.status_code == 202
     assert any(event == "spring" for event, _ in events)
