@@ -11,6 +11,7 @@ from app.agent import tool_runner
 from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.api import agent
 from app.api.agent import UNSUPPORTED_TEXT, _run_turn, _split_tokens
+from app.domains.housing.workplace import HousingAddressOutOfRangeError
 from app.schemas.tool_result import ToolResult
 from app.tools.mock_results import load_mock_result
 from app.tools.registry import get_tool
@@ -67,6 +68,8 @@ def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     }
 
     class FakeHousingTool:  # 지역추천은 DB가 필요해 가짜로 바꾼다. 정책은 실제 Tool이 돈다
+        args_schema = get_tool("housing_recommend_regions").args_schema
+
         async def ainvoke(self, tool_input: dict[str, Any]) -> ToolResult[Any]:
             calls["tool_inputs"].append(tool_input)
             return ToolResult[Any](**load_mock_result("housing_recommend_regions"))
@@ -336,3 +339,50 @@ async def test_run_turn_reports_error_when_tool_fails(run_turn_calls, monkeypatc
 
     assert (run_turn_calls["complete"], run_turn_calls["fail"]) == ([], [("t_1", "turn-token")])
     assert [event for event, _ in run_turn_calls["events"]] == ["error"]
+
+
+@pytest.mark.anyio
+async def test_run_turn_explains_invalid_condition(run_turn_calls, monkeypatch) -> None:
+    """받을 수 없는 값이면 실패가 아니라 안내로 끝난다. 그 값은 저장하지 않는다."""
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_commute("5"))
+
+    await _run_turn("key", {**TURN, "state": READY_STATE}, "통근 5분으로 다시 추천해줘")
+
+    assert "10분에서 120분" in run_turn_calls["answer"][0]
+    assert "반영했어요" not in run_turn_calls["answer"][0]
+    assert run_turn_calls["state"] == [READY_STATE]
+    assert (run_turn_calls["results"], run_turn_calls["fail"]) == ([[]], [])
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+async def test_run_turn_keeps_other_conditions_when_work_is_unknown(
+    run_turn_calls, monkeypatch
+) -> None:
+    """직장 위치를 찾지 못해도 함께 말한 다른 조건은 저장한다."""
+    work = SlotItem(
+        scope=Scope.CONDITIONS,
+        path=SlotPath.WORK_ADDRESS,
+        value="판교역",
+        unit=Unit.NONE,
+        period=Period.NONE,
+    )
+
+    async def llm(text: str) -> Intent:
+        commute = (await llm_with_commute("50")(text)).slots
+        return Intent(task=TaskName.RECOMMEND_REGIONS, slots=[work, *commute])
+
+    async def out_of_range(*args: Any) -> None:
+        raise HousingAddressOutOfRangeError
+
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+    monkeypatch.setattr(agent, "run_tool", out_of_range)
+
+    await _run_turn("key", {**TURN, "state": READY_STATE}, "판교역까지 50분으로 추천해줘")
+
+    [answer] = run_turn_calls["answer"]
+    assert "통근 50분 이내" in answer and "서울에 있는 직장만" in answer
+    assert "판교" not in answer
+    conditions = run_turn_calls["state"][0]["conditions"]
+    assert conditions["work"] == {"address": "강남역"}
+    assert conditions["commute"] == {"maxMinutes": 50}

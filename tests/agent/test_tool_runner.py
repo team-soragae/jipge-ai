@@ -4,6 +4,7 @@
 """
 
 import json
+import traceback
 from datetime import date
 from typing import Any
 
@@ -11,10 +12,11 @@ import pytest
 
 from app.agent import tool_runner
 from app.agent.cards import build_policy_card, build_region_card
-from app.agent.tool_runner import run_tool
+from app.agent.tool_runner import InvalidConditionError, run_tool
 from app.core.exceptions import DomainError
 from app.schemas.tool_result import ToolResult
 from app.tools.mock_results import load_mock_result
+from app.tools.registry import get_tool
 
 TODAY = date(2026, 12, 29)
 HOUSING = {
@@ -26,6 +28,7 @@ HOUSING = {
 
 class FakeTool:
     def __init__(self, error: Exception | None = None) -> None:
+        self.args_schema = get_tool("housing_recommend_regions").args_schema
         self.inputs: list[dict[str, Any]] = []
         self.error = error
 
@@ -104,3 +107,32 @@ async def test_policy_result_has_no_raw_income() -> None:
     saved = json.dumps([run.saved_input, run.result, build_policy_card(run.result)])
     for amount in ("1234567", "2345678", "34567891", "45678912", "5678913"):
         assert amount not in saved
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "tool_name, conditions, path, value",
+    [
+        (
+            "housing_recommend_regions",
+            {**HOUSING, "commute": {"maxMinutes": 987}},
+            "conditions.commute.maxMinutes",
+            "987",
+        ),
+        (
+            "policy_judge_eligibility",
+            {"income": {"householdMonthlyKrw": -987}},
+            "conditions.income.householdMonthlyKrw",
+            "987",
+        ),
+    ],
+    ids=["지역", "정책"],
+)
+async def test_invalid_condition_error_has_path_but_no_value(
+    tool_name: str, conditions: dict[str, Any], path: str, value: str
+) -> None:
+    """받을 수 없는 값이면 경로만 알린다. 로그에 찍히는 오류 전체에 사용자 값이 없다."""
+    with pytest.raises(InvalidConditionError) as caught:
+        await run_tool(tool_name, conditions, TODAY)
+    assert caught.value.detail == {"paths": [path]}
+    assert value not in "".join(traceback.format_exception(caught.value))

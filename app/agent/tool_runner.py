@@ -8,9 +8,17 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
+from pydantic import BaseModel, ValidationError
+from pydantic.alias_generators import to_camel
 from pydantic_core import to_jsonable_python
 
-from app.agent.tool_inputs import build_housing_input, build_policy_input, find_missing_housing
+from app.agent.tool_inputs import (
+    HOUSING_PATHS,
+    build_housing_input,
+    build_policy_input,
+    find_missing_housing,
+)
+from app.core.exceptions import JipgeError
 from app.schemas.tool_result import MissingField, ResultBasis, ToolResult, ToolResultStatus
 from app.tools.registry import get_tool
 
@@ -39,6 +47,14 @@ MISSING_REASON_CODES = {
 PRIVATE_GROUPS = {"income", "origin_household", "asset"}
 
 
+class InvalidConditionError(JipgeError):
+    """Tool이 받을 수 없는 조건이 있음. detail.paths에 state 경로만 담는다. 값은 담지 않는다."""
+
+    status_code = 422
+    code = "INVALID_CONDITION"
+    message = "사용할 수 없는 조건이 있습니다."
+
+
 @dataclass(frozen=True)
 class ToolRun:
     """Tool 실행 한 번의 결과."""
@@ -62,12 +78,32 @@ async def run_tool(tool_name: str, conditions: dict[str, Any], evaluation_date: 
     if missing:
         result = _need_more_info(missing, evaluation_date)
     else:
-        result = (await get_tool(tool_name).ainvoke(tool_input)).model_dump(mode="json")
+        tool = get_tool(tool_name)
+        _check_input(tool.args_schema, tool_input)
+        result = (await tool.ainvoke(tool_input)).model_dump(mode="json")
     # 코드가 채운 값도 Tool이 쓴 기본값과 함께 남긴다
     result["assumptions"] = [*assumptions, *result["assumptions"]]
 
     saved_input = {name: v for name, v in tool_input.items() if name not in PRIVATE_GROUPS}
     return ToolRun(result, to_jsonable_python(saved_input), called=not missing)
+
+
+def _check_input(input_model: type[BaseModel], tool_input: dict[str, Any]) -> None:
+    """Tool의 입력 모델로 조건을 미리 검사한다.
+
+    pydantic 오류 문구에는 사용자가 말한 값이 들어 있다. 로그에 남지 않게 경로만 담은 오류로
+    바꾸고, `from None`으로 원래 오류를 떼어 낸다(common.md 6절).
+    """
+    try:
+        input_model(**tool_input)
+    except ValidationError as error:
+        names = [[str(part) for part in e["loc"] if isinstance(part, str)] for e in error.errors()]
+        paths = [
+            HOUSING_PATHS.get(name[0]) or ".".join(["conditions", *map(to_camel, name)])
+            for name in names
+            if name
+        ]
+        raise InvalidConditionError(detail={"paths": list(dict.fromkeys(paths))}) from None
 
 
 def _need_more_info(paths: list[str], evaluation_date: date) -> dict[str, Any]:
