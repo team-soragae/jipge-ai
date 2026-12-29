@@ -417,6 +417,8 @@ def _building_summary(title: dict[str, Any]) -> dict[str, Any]:
         "name": _text(title.get("bldNm")),
         "dong": _text(title.get("dongNm")),
         "address": _text(title.get("newPlatPlc")) or _text(title.get("platPlc")),
+        # 대지위치(지번 주소). 등기부 지번과 법정동까지 비교할 때 쓴다(building_checks)
+        "jibun_address": _text(title.get("platPlc")),
         "register_type": _text(title.get("regstrGbCdNm")),  # 일반 / 집합
         "purpose": _purpose(title),  # 주용도 코드·이름·기타용도
         "structure": _text(title.get("strctCdNm")),

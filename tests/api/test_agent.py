@@ -33,8 +33,7 @@ def test_split_tokens_join_back(text: str) -> None:
 # ---------------------------------------------------------------------------
 # _run_turn: 의도 → 카드 → 문장 → 완료 보고
 # ---------------------------------------------------------------------------
-
-Events = list[tuple[str, dict[str, Any]]]
+TURN = {"turnId": "t_1", "turnToken": "turn-token", "stateVersion": 3, "state": {}}
 
 
 def llm_returning(task: TaskName) -> IntentLLM:
@@ -51,24 +50,25 @@ async def broken_llm(text: str) -> Intent:
 
 
 @pytest.fixture
-def events(monkeypatch: pytest.MonkeyPatch) -> Events:
-    """Spring과 Valkey를 가짜로 바꾸고, 화면에 보낸 이벤트를 모은다."""
-    sent: Events = []
+def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
+    """Valkey와 Spring을 가짜로 바꾸고, 보낸 이벤트와 보고를 모은다."""
+    calls: dict[str, list[Any]] = {"events": [], "complete": [], "fail": []}
 
     async def fake_publish(key: str, event: str, data: dict[str, Any]) -> None:
-        sent.append((event, data))
+        calls["events"].append((event, data))
 
-    async def fake_complete(turn_id: str, report: dict[str, Any]) -> dict[str, Any]:
-        return {"assistantMessageId": "msg_1", "stateVersion": 1}
+    async def fake_complete(turn_id: str, turn_token: str, report: dict[str, Any]) -> dict:
+        calls["complete"].append((turn_id, turn_token))
+        return {"assistantMessageId": "m_1", "stateVersion": 4}
 
-    async def fake_fail(turn_id: str, report: dict[str, Any]) -> None:
-        return None
+    async def fake_fail(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
+        calls["fail"].append((turn_id, turn_token))
 
     monkeypatch.setattr(agent, "publish_event", fake_publish)
     monkeypatch.setattr(agent.spring, "complete_turn", fake_complete)
     monkeypatch.setattr(agent.spring, "fail_turn", fake_fail)
     monkeypatch.setattr(agent, "TOKEN_DELAY_SECONDS", 0)
-    return sent
+    return calls
 
 
 REGION_CARD = "RegionRecommendationCard"
@@ -94,7 +94,7 @@ POLICY_CARD = "PolicyResultCard"
 )
 async def test_run_turn_sends_card_for_intent(
     monkeypatch: pytest.MonkeyPatch,
-    events: Events,
+    run_turn_calls: dict[str, list[Any]],
     text: str,
     llm: IntentLLM | None,
     expected_card: str | None,
@@ -102,10 +102,34 @@ async def test_run_turn_sends_card_for_intent(
     """의도에 맞는 카드를 보내고 done으로 끝난다. 처리할 수 없으면 카드 없이 안내 문장을 보낸다."""
     monkeypatch.setattr(agent, "INTENT_LLM", llm)
 
-    await _run_turn("turn:t1:events", {"turnId": "t1", "stateVersion": 0, "state": {}}, text)
+    await _run_turn("key", TURN, text)
 
+    events = run_turn_calls["events"]
     cards = [data["type"] for event, data in events if event == "card"]
     answer = "".join(data["text"] for event, data in events if event == "token")
     assert cards == ([expected_card] if expected_card else [])
     assert (answer == UNSUPPORTED_TEXT) == (expected_card is None)
     assert events[-1][0] == "done"
+
+
+# 접수 때 받은 턴 토큰을 완료·실패 보고에 돌려준다 (Refs #19)
+@pytest.mark.anyio
+async def test_run_turn_reports_complete_with_turn_token(run_turn_calls) -> None:
+    await _run_turn("key", TURN, "안녕")
+
+    assert run_turn_calls["complete"] == [("t_1", "turn-token")]
+    assert run_turn_calls["fail"] == []
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+async def test_run_turn_reports_fail_with_turn_token(run_turn_calls, monkeypatch) -> None:
+    async def broken_complete(turn_id: str, turn_token: str, report: dict[str, Any]) -> dict:
+        raise RuntimeError("완료 보고 실패")
+
+    monkeypatch.setattr(agent.spring, "complete_turn", broken_complete)
+
+    await _run_turn("key", TURN, "안녕")
+
+    assert run_turn_calls["fail"] == [("t_1", "turn-token")]
+    assert run_turn_calls["events"][-1][0] == "error"

@@ -3,7 +3,8 @@
 원본 파일 3개를 합쳐 region_dongs 테이블에 넣을 행을 CSV로 만든다.
 
 - 법정동코드 전체자료(행정표준코드관리시스템): 서울 법정동 목록, 구 이름, 동 이름
-- KIKmix(행정안전부): 법정동 → 행정동 코드 매핑. 생활 지표가 행정동 기준이라 필요하다
+- KIKmix(행정안전부): 법정동 → 행정동 코드·이름 매핑. 생활 지표가 행정동 기준이라 코드가 필요하고,
+  직장 위치를 행정동 이름("역삼1동")으로 말해도 찾을 수 있게 이름도 같이 넣는다(ai #41)
 - 법정동 경계 SHP(V-World, EPSG:5186): 동 중심 좌표
 
 생활 지표 점수(factor_scores)는 #37에서 채운다.
@@ -40,7 +41,16 @@ BOUNDARY_CRS = "EPSG:5186"
 LATLNG_CRS = "EPSG:4326"
 COORD_DECIMALS = 6  # region_dongs.latitude/longitude가 NUMERIC(9,6)
 
-CSV_COLUMNS = ["bjd_code", "gu_code", "gu_name", "dong_name", "latitude", "longitude", "adm_codes"]
+CSV_COLUMNS = [
+    "bjd_code",
+    "gu_code",
+    "gu_name",
+    "dong_name",
+    "latitude",
+    "longitude",
+    "adm_codes",
+    "adm_names",
+]
 
 
 @dataclass
@@ -52,6 +62,15 @@ class RegionDong:
     latitude: float | None = None
     longitude: float | None = None
     adm_codes: list[str] = field(default_factory=list)
+    adm_names: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class AdmMapping:
+    """법정동코드 → 행정동 코드 목록, 법정동코드 → 행정동 이름 목록."""
+
+    codes: dict[str, list[str]]
+    names: dict[str, list[str]]
 
 
 def is_seoul_dong_code(code: str) -> bool:
@@ -84,22 +103,29 @@ def load_seoul_dongs(path: Path = BJD_FILE) -> list[RegionDong]:
     return dongs
 
 
-def parse_adm_mapping(rows: Iterable[tuple]) -> dict[str, list[str]]:
-    """KIKmix 행에서 법정동코드 → 행정동코드 목록을 만든다.
+def parse_adm_mapping(rows: Iterable[tuple]) -> AdmMapping:
+    """KIKmix 행에서 법정동코드 → 행정동 코드·이름 목록을 만든다.
 
     행 형식: (행정동코드, 시도명, 시군구명, 읍면동명, 법정동코드, 동리명, 생성일자, 말소일자)
-    말소된 행과 시·구 단위 행은 뺀다. 한 법정동이 여러 행정동에 걸치면 코드가 여러 개다.
+    읍면동명이 행정동 이름이다(예: 청운효자동).
+    말소된 행과 시·구 단위 행은 뺀다. 한 법정동이 여러 행정동에 걸치면 코드·이름이 여러 개다.
     """
-    mapping: dict[str, set[str]] = {}
+    codes: dict[str, set[str]] = {}
+    names: dict[str, set[str]] = {}
     for row in rows:
-        adm_code, bjd_code, deleted_at = row[0], row[4], row[7]
+        adm_code, adm_name, bjd_code, deleted_at = row[0], row[3], row[4], row[7]
         if not adm_code or not bjd_code or deleted_at:
             continue
         adm_code, bjd_code = str(adm_code), str(bjd_code)
         if not is_seoul_dong_code(bjd_code) or not is_seoul_dong_code(adm_code):
             continue
-        mapping.setdefault(bjd_code, set()).add(adm_code)
-    return {bjd: sorted(adms) for bjd, adms in mapping.items()}
+        codes.setdefault(bjd_code, set()).add(adm_code)
+        if adm_name:
+            names.setdefault(bjd_code, set()).add(str(adm_name).strip())
+    return AdmMapping(
+        codes={bjd: sorted(v) for bjd, v in codes.items()},
+        names={bjd: sorted(v) for bjd, v in names.items()},
+    )
 
 
 def find_latest(directory: Path, pattern: str) -> Path:
@@ -110,8 +136,8 @@ def find_latest(directory: Path, pattern: str) -> Path:
     return files[-1]
 
 
-def load_adm_mapping(path: Path) -> dict[str, list[str]]:
-    """KIKmix 엑셀 파일을 읽어 법정동코드 → 행정동코드 목록을 만든다."""
+def load_adm_mapping(path: Path) -> AdmMapping:
+    """KIKmix 엑셀 파일을 읽어 법정동코드 → 행정동 코드·이름 목록을 만든다."""
     workbook = load_workbook(path, read_only=True)
     try:
         rows = workbook.worksheets[0].iter_rows(min_row=2, values_only=True)
@@ -139,12 +165,13 @@ def load_centroids(shp_path: Path) -> dict[str, tuple[float, float]]:
 
 def build_region_dongs(
     dongs: list[RegionDong],
-    adm_mapping: dict[str, list[str]],
+    adm_mapping: AdmMapping,
     centroids: dict[str, tuple[float, float]],
 ) -> list[RegionDong]:
     """법정동 목록에 행정동 매핑과 중심 좌표를 붙인다. 빠진 값은 경고만 남긴다."""
     for dong in dongs:
-        dong.adm_codes = adm_mapping.get(dong.bjd_code, [])
+        dong.adm_codes = adm_mapping.codes.get(dong.bjd_code, [])
+        dong.adm_names = adm_mapping.names.get(dong.bjd_code, [])
         if not dong.adm_codes:
             logger.warning("행정동 매핑 없음: %s %s", dong.bjd_code, dong.dong_name)
         if dong.bjd_code in centroids:
@@ -169,6 +196,7 @@ def write_csv(dongs: list[RegionDong], path: Path) -> None:
                     "" if d.latitude is None else f"{d.latitude:.{COORD_DECIMALS}f}",
                     "" if d.longitude is None else f"{d.longitude:.{COORD_DECIMALS}f}",
                     json.dumps(d.adm_codes),
+                    json.dumps(d.adm_names, ensure_ascii=False),
                 ]
             )
 

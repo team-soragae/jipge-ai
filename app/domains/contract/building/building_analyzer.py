@@ -17,12 +17,12 @@ resolve_building()이 확정한 건물·호실 정보를 받아서
 집합건물은 계약하는 호실(전유부)의 용도가 건물과 다르면 호실 용도를 따른다.
 주상복합처럼 한 건물에 아파트·오피스텔·상가가 같이 있으면 호실마다 유형이 다르기 때문이다.
 유형을 확실히 정할 수 없으면 대응 없음으로 둔다.
-잘못된 유형으로 시세를 잡는 것보다 사용자가 넣는 매매가로 넘어가는 편이 낫다.
+잘못된 유형으로 시세를 잡는 것보다 시세 없음으로 두는 편이 낫다.
 
 호출 흐름
     to_sale_target(resolved)           resolve_building() 결과 전체(ResolveResult)
      ├─ _sale_type(resolved)           시세 유형 정하기
-     │   └─ _unit_purpose_type(p)      집합건물이면 resolved.unit["purposes"]의 항목 하나씩
+     │   └─ unit_purpose_type(p)       집합건물이면 resolved.unit["purposes"]의 항목 하나씩
      └─ _area(resolved, sale_type)     유형에 맞는 면적(전용면적·연면적) 고르기
 """
 
@@ -83,7 +83,7 @@ class SaleTarget:
     area_basis: str | None = None  # EXCLUSIVE / TOTAL
 
 
-def _unit_purpose_type(purpose: dict[str, Any]) -> str | None:
+def unit_purpose_type(purpose: dict[str, Any]) -> str | None:
     """호실 용도 항목 하나(resolved.unit["purposes"]의 원소)를 resolver 건물 유형으로 바꾼다.
 
     None: 정할 수 없음(빈 값, '공동주택' 같은 이름) → 건물 유형을 따른다
@@ -114,7 +114,7 @@ def _sale_type(resolved: ResolveResult) -> str | None:
         return building_sale_type
 
     # 집합건물: 호실 용도로 정할 수 있는 것만 모은다
-    unit_types = {_unit_purpose_type(p) for p in resolved.unit.get("purposes") or []}
+    unit_types = {unit_purpose_type(p) for p in resolved.unit.get("purposes") or []}
     unit_types.discard(None)
     # 호실 용도로 정한 게 없으면 표제부 건물 유형을 쓴다
     if not unit_types:

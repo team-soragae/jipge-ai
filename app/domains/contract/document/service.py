@@ -48,12 +48,6 @@ logger = logging.getLogger(__name__)
 KST = timezone(timedelta(hours=9))
 
 
-class AddressCodeIncompleteError(JipgeError):
-    status_code = status.HTTP_422_UNPROCESSABLE_CONTENT
-    code = "VALIDATION_ERROR"
-    message = "주소 코드(admCd·mtYn·bun·ji)를 모두 보내 주세요."
-
-
 class DocumentNotEditableError(JipgeError):
     """지금 상태에서 할 수 없는 요청일 때(예: 분석 중 취소).
 
@@ -83,23 +77,18 @@ async def upload_document(
 ) -> UploadResponse:
     """업로드를 받아 기록을 만들고, 추출은 응답 뒤에 돌린다.
 
-    순서: 주소 코드 검사 → 파일 검사 → 기록 저장 → 작업 번호 → 추출 예약.
-    검사에 실패하면 작업(run:* 키)을 만들지 않는다.
+    순서: 파일 검사 → 기록 저장 → 작업 번호 → 추출 예약.
+    검사에 실패하면 작업(run:* 키)을 만들지 않는다. 폼 값(주소 코드 등)은 라우터에서 이미 검사 완료
     """
-    codes = (form.adm_cd, form.mt_yn, form.bun, form.ji)
-    # TODO(시세비교): 화면이 주소 코드를 보내면 네 값을 필수로 바꾼다.
-    # 지금은 네 값이 모두 없어도 받고, 일부만 온 경우는 잘못 보낸 것이라 막는다
-    if any(codes) and not all(codes):
-        raise AddressCodeIncompleteError()
+
     content, file_type = await read_upload(file)
 
     document_id = store.new_document_id()
     upload_input = {
         "address": form.address,
         "deposit": form.deposit,
-        "addressCode": {"admCd": form.adm_cd, "mtYn": form.mt_yn, "bun": form.bun, "ji": form.ji}
-        if all(codes)
-        else None,
+        # 건축물대장·시세 표 조회에 쓰는 주소 코드(주소 검색에서 고른 값)
+        "addressCode": {"admCd": form.adm_cd, "mtYn": form.mt_yn, "bun": form.bun, "ji": form.ji},
         "dong": form.dong,
         "ho": form.ho,
     }
@@ -243,7 +232,6 @@ async def _run_analyze(
                     "input": {
                         "documentId": document_id,
                         "confirmedData": confirmed,
-                        "salePriceOverride": body.sale_price_override,
                     },
                     "output": report_output,
                 }

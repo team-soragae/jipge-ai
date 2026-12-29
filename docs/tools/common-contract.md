@@ -237,8 +237,8 @@ ADAPTER_DERIVED
 ```json
 {
   "path": "conditions.income.householdMonthlyKrw",
-  "reason_code": "REQUIRED_FOR_INCOME_LIMIT",
-  "required_by": ["SEOUL_YOUTH_MONTHLY_RENT"]
+  "reason_code": "POLICY_INCOME_UNKNOWN",
+  "required_by": ["MOLIT_YOUTH_MONTHLY_RENT"]
 }
 ```
 
@@ -473,7 +473,7 @@ INTERNAL_ERROR
   "kind": "INPUT",
   "code": "HOUSING_ADDRESS_NOT_FOUND",
   "message_key": "tool.housing_address_not_found",
-  "safe_message": "주소를 찾지 못했어요. 도로명과 건물 번호를 확인해주세요.",
+  "safe_message": "직장 위치를 찾지 못했어요. 서울 지하철역이나 동 이름(예: 강남역, 역삼동)으로 알려 주세요.",
   "field": "conditions.work.address",
   "retryable": false,
   "details": null
@@ -486,7 +486,8 @@ INTERNAL_ERROR
 - Agent Runtime은 예외를 `ToolError`로 매핑해 실패한 `TaskResult`에 저장한다. `ToolError`는 성공 응답 형식의 필드가 아니다.
 - Task 인자 또는 Adapter의 Pydantic 검증 실패도 Runtime이 `ToolError(kind=INPUT)`로 매핑해 실패한 `TaskResult`에 저장하며 Domain Tool은 호출하지 않는다.
 - Pydantic validation error, stack trace, SQL, 내부 URL, API key, 외부 원문을 노출하지 않는다.
-- `details`는 사용자·카드·LLM에 전달하지 않는다.
+- `details`는 사용자·카드·LLM에 전달하지 않는다. 단, 사용자가 골라야 하는 후보(`details.candidates`)는 되묻는 질문에 보여 줄 수 있다(예: `HOUSING_ADDRESS_AMBIGUOUS`의 `["강남구 신사동", "관악구 신사동", "은평구 신사동"]`).
+- `candidates`는 문자열 목록이며 공개된 이름만 넣는다. 사용자 입력 원문, 개인정보, 내부 ID는 넣지 않는다.
 - `TRANSIENT`만 10초 타임아웃 후 최대 1회 재시도한다.
 - 저장 데이터로 대체했으면 오류 대신 정상 결과와 warning을 반환한다.
 - 재시도 후 실패하면 해당 작업만 실패시키고 완료된 독립 작업은 유지한다.

@@ -103,6 +103,9 @@ class RegionDong(Base):
     longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6))
     # 매핑된 행정동 코드. 여러 개면 지표 평균
     adm_codes: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    # 매핑된 행정동 이름(예: 신림동 → ["낙성대동", "서원동", ...]).
+    # 사용자가 직장 위치를 행정동 이름("역삼1동")으로 말해도 법정동을 찾기 위해 둔다 (ai #41)
+    adm_names: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     # 0~100 점수: SAFETY, CONVENIENCE, PARK
     factor_scores: Mapped[dict[str, float]] = mapped_column(
         JSONB, server_default=text("'{}'::jsonb")
