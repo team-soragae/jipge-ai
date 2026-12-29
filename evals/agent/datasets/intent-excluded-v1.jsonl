@@ -1,0 +1,1 @@
+{"id": "cmp-14", "scenario_id": "A-02", "scenario_family": "공고 속 거주 기간", "text": "그래서 최대 몇 년까지 살 수 있다는 거죠?", "gold_task": null, "gold_slots": [], "unscored": [], "card_intent": "SEARCH_NOTICE_TEXT", "label_1": ["null"], "label_2": null, "status": "제외", "note": "무엇을 묻는지 문장만으로 정할 수 없어 뺌(12/29 소민과 용현 합의, 모델 실행 전)", "author_type": "human", "source": "team-1"}
