@@ -1,4 +1,4 @@
-"""지역 추천 Tool 흐름 테스트. (ai #41·#42)
+"""지역 추천 Tool 흐름 테스트. (ai #41·#42·#43)
 
 DB·Valkey를 부르는 부품(직장 위치, 통근, 추천 데이터 읽기)은 가짜로 바꿔 넣고,
 service가 부품을 순서대로 부르고 결과를 ToolResult로 옳게 옮기는지만 본다.
@@ -309,3 +309,26 @@ def test_tool_is_registered():
         "지하철역"
         in tool.args_schema.model_json_schema()["properties"]["work_address"]["description"]
     )
+
+
+# ---------- 조건 변경 재추천 (REQ-026, ai #43) ----------
+
+
+@pytest.mark.anyio
+async def test_same_conditions_give_same_result(fake_parts):
+    first = await run(request())
+    second = await run(request())
+    assert first.model_dump() == second.model_dump()
+
+
+@pytest.mark.anyio
+async def test_tool_does_not_remember_previous_call(fake_parts):
+    # Tool은 기억하지 않고 받은 조건 전체로 다시 계산한다.
+    # "나머지 조건 유지"는 Agent가 state에서 합쳐서 전체 조건을 다시 보내는 방식으로 한다
+    before = await run(request())  # 최대 통근 40분 → 가동(20분)·나동(35분)
+    changed = await run(request(max_commute_minutes=30))  # 30분으로 바꾸면 → 가동만
+    back = await run(request())  # 다시 40분
+
+    assert [r.dong_name for r in before.data.regions] == ["가동", "나동"]
+    assert [r.dong_name for r in changed.data.regions] == ["가동"]
+    assert back.model_dump() == before.model_dump()
