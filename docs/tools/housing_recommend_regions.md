@@ -112,7 +112,7 @@ M1 목업(`app/tools/mocks/housing_recommend_regions.json`)의 기본 우선순�
 - **Tool은 상태를 갖지 않는다.** 같은 조건·같은 데이터·같은 규칙이면 몇 번을 불러도 같은 결과다. 이전 호출과 섞이지 않는다.
 - 바뀐 부분만 다시 계산하지 않는 이유: 점수가 **남은 후보 안의 백분위**라서 조건 하나가 바뀌어 후보가 달라지면 모든 동의 점수와 순위가 같이 바뀐다. 일부만 고치면 처음부터 계산한 결과와 달라질 수 있다.
 - 다시 계산해도 느려지지 않는 이유: 가장 오래 걸리는 통근 계산은 직장 위치가 같으면 통근 캐시(5절)를 그대로 쓴다. 예산·면적·유형·우선순위만 바꾸면 DB 조회와 순위 계산만 다시 한다.
-- 완화 제안(6.2)의 `path`는 state 경로와 같고 `value`는 바꾼 뒤의 전체 값이다. 제안 버튼이 `path`·`value`를 그대로 `conditions.update`로 보내고 Tool을 다시 부르면, 결과의 `candidate_count`가 제안의 `region_count`와 같다(같은 데이터·규칙일 때).
+- 완화 제안(6.2)의 `path`는 state 경로와 같고 `value`는 바꾼 뒤의 전체 값이다. 제안 버튼이 `path`·`value`로 `conditions.update` payload를 만들어 보내고 Tool을 다시 부르면, 결과의 `candidate_count`가 제안의 `region_count`와 같다(같은 데이터·규칙일 때).
 - 확인한 테스트
   - `tests/domains/housing/test_ranking.py`: `test_commute_area_building_suggestions_match_rerun`, `test_rent_and_deposit_suggestions_match_rerun` (제안 5종을 적용해 다시 계산하면 `region_count`와 같음)
   - `tests/domains/housing/test_service.py`: `test_same_conditions_give_same_result`, `test_tool_does_not_remember_previous_call`
@@ -177,7 +177,7 @@ M1 목업(`app/tools/mocks/housing_recommend_regions.json`)의 기본 우선순�
 | 필드 | 타입 | 설명 |
 | --- | --- | --- |
 | `path` | `str` | 바꿀 state 경로 (아래 표) |
-| `value` | JSON 값 | 바꿀 값. 제안 버튼이 `conditions.update`로 그대로 보낸다 |
+| `value` | JSON 값 | 바꿀 값. 제안 버튼이 `path`와 함께 `conditions.update` payload로 만든다 |
 | `region_count` | `int` | 이 값으로 바꾸면 추천되는 동 수 (1 이상) |
 
 | 조건 | `path` | 한 단계 | 최대 |
@@ -209,11 +209,13 @@ ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이
 | 필드 | 원본 |
 | --- | --- |
 | `regions[]` | `rank`, `bjdCode`, `sigunguCode`, `sigunguName`, `dongName`, `commuteMinutes`, `marketPrices[]`(`rentType`, `depositKrw`, `monthlyRentKrw`, `priceBasis`, `sampleCount`, `estimateRange`), `typeAdvice`(`recommendedType`, `reasonCode`, `conversionRate`, `baseRate`, `baseMonth`), `strengthFactors` |
-| `relaxSuggestions[]` | `path`, `value`, `regionCount`. 결과 없음일 때만 있다. 버튼은 `path`·`value`를 `conditions.update`로 그대로 보낸다 |
+| `relaxSuggestions[]` | `path`, `value`, `regionCount`. 결과 없음일 때만 있다. 버튼은 `path`·`value`로 `conditions.update` payload를 만들어 보낸다 |
 | `workLocation` | `work_location`의 `kind`, `label` ("강남역 기준" 표시용) |
 | `evaluationDate` | `basis.evaluation_date` |
 
 `method`, `candidate_count`, `applied_weights`, `missing_factors`는 카드에 넣지 않는다.
+
+제안 버튼의 payload는 `path`에서 앞의 `conditions.`를 뺀 경로를 중첩 객체로 만든다(Agent 인터페이스 명세 3.2). 예: `path` `conditions.commute.maxMinutes`, `value` `50` → `{ "commute": { "maxMinutes": 50 } }`
 
 `fallbackText` 템플릿:
 
@@ -349,3 +351,4 @@ INPUT 오류 3개(`HOUSING_ADDRESS_*`)는 모두 422다. 직장 위치 찾기와
 | 2026-12-27 | v0.4 | ai #42 구현 반영: `TypeAdvice` 채움(전환율 소수 둘째 자리, 금리·기준 월은 비교했을 때만), 같은 조합 여러 개일 때 고르는 순서(6.1) | 혜빈 / - |
 | 2026-12-28 | v0.5 | ai #43: 조건 바꿔 다시 추천(5.1). 병합·입력 만들기는 Runtime, Tool은 상태 없이 전체 조건으로 다시 계산, 완화 제안 적용 결과 확인 테스트, 검수 기준 1줄 추가 | 혜빈 / - |
 | 2026-12-29 | v0.6 | ai #70: 7절 `props` 필드 표 추가(전환율·금리·기준 월, `workLocation`, `relaxSuggestions` camelCase), 완화 제안 문장을 전체 목록 기준으로 바꿈, 카드 = Tool 결과 테스트 | 혜빈 / - |
+| 2026-12-29 | v0.6 | PR #140 리뷰 반영(소민): 제안 버튼은 `path`·`value`를 그대로 보내지 않고 `conditions.update` payload를 만들어 보낸다고 고침(5.1·6.2·7절, payload 예시 추가) | 혜빈 / - |
