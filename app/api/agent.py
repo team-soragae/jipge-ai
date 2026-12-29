@@ -17,6 +17,7 @@ from pydantic.alias_generators import to_camel
 from ulid import ULID
 
 from app.agent.cards import build_policy_card, build_region_card
+from app.agent.conditions import update_state
 from app.agent.intent import TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm
 from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
@@ -143,7 +144,7 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
             "results": results,
             "supersedes": [],
             "baseStateVersion": turn["stateVersion"],
-            "state": turn["state"],  # M1은 state를 바꾸지 않는다
+            "state": update_state(turn["state"], text, intent),
             "trace": {},
             "timings": {},
         }

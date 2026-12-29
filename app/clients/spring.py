@@ -122,7 +122,7 @@ async def complete_turn(turn_id: str, turn_token: str, report: dict[str, Any]) -
 
     turn_token은 턴 접수 응답의 turnToken을 그대로 돌려준다.
     """
-    # TODO(M2): 409 STATE_VERSION_CONFLICT 처리. M1은 state를 바꾸지 않는다
+    # TODO(M2): 409 STATE_VERSION_CONFLICT 처리. 지금은 다른 오류처럼 턴 실패로 끝난다
     return await _post(
         f"/internal/v1/turns/{turn_id}/complete",
         report,

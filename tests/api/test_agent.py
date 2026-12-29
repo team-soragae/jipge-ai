@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from app.agent.intent import Intent, IntentLLM, TaskName
+from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.api import agent
 from app.api.agent import UNSUPPORTED_TEXT, _run_turn, _split_tokens
 
@@ -52,13 +52,14 @@ async def broken_llm(text: str) -> Intent:
 @pytest.fixture
 def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """Valkey와 Spring을 가짜로 바꾸고, 보낸 이벤트와 보고를 모은다."""
-    calls: dict[str, list[Any]] = {"events": [], "complete": [], "fail": []}
+    calls: dict[str, list[Any]] = {"events": [], "complete": [], "fail": [], "state": []}
 
     async def fake_publish(key: str, event: str, data: dict[str, Any]) -> None:
         calls["events"].append((event, data))
 
     async def fake_complete(turn_id: str, turn_token: str, report: dict[str, Any]) -> dict:
         calls["complete"].append((turn_id, turn_token))
+        calls["state"].append(report["state"])
         return {"assistantMessageId": "m_1", "stateVersion": 4}
 
     async def fake_fail(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
@@ -135,3 +136,85 @@ async def test_run_turn_reports_fail_with_turn_token(run_turn_calls, monkeypatch
 
     assert run_turn_calls["fail"] == [("t_1", "turn-token")]
     assert run_turn_calls["events"][-1][0] == "error"
+
+
+# ---------------------------------------------------------------------------
+# 대화 조건 저장: 실제 조건만 완료 보고의 state에 넣는다
+# ---------------------------------------------------------------------------
+SAVED_STATE = {
+    "conditions": {"budget": {"depositMaxKrw": 10_000_000}, "income": None},
+    "shownResults": [{"resultId": "res_1"}],
+    "pendingQuestion": None,
+}
+
+
+def llm_with_income(task: TaskName) -> IntentLLM:
+    """월급 300만 원을 실제 조건으로 뽑는 가짜 LLM을 만든다."""
+    income = SlotItem(
+        scope=Scope.CONDITIONS,
+        path=SlotPath.INCOME_HOUSEHOLDMONTHLYKRW,
+        value="300",
+        unit=Unit.MANWON,
+        period=Period.MONTH,
+    )
+
+    async def llm(text: str) -> Intent:
+        return Intent(task=task, slots=[income])
+
+    return llm
+
+
+@pytest.mark.anyio
+async def test_run_turn_saves_real_condition(run_turn_calls, monkeypatch) -> None:
+    """실제 조건은 합쳐서 보고한다. 다른 조건과 다른 키는 그대로다."""
+    monkeypatch.setattr(
+        agent, "get_intent_llm", lambda: llm_with_income(TaskName.JUDGE_ELIGIBILITY)
+    )
+
+    await _run_turn("key", {**TURN, "state": SAVED_STATE}, "이제 월급이 300이야. 지원돼?")
+
+    assert run_turn_calls["state"] == [
+        {
+            "conditions": {
+                "budget": {"depositMaxKrw": 10_000_000},
+                "income": {"householdMonthlyKrw": 3_000_000},
+            },
+            "shownResults": [{"resultId": "res_1"}],
+            "pendingQuestion": None,
+        }
+    ]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "text, task",
+    [
+        ("월급이 300이 되면 지원돼?", TaskName.SIMULATE_ELIGIBILITY),
+        ("만약 월급이 300이면 지원돼?", TaskName.JUDGE_ELIGIBILITY),
+    ],
+    ids=["가정", "의도를-잘못-뽑은-가정"],
+)
+async def test_run_turn_keeps_state_for_hypothetical(
+    run_turn_calls, monkeypatch, text: str, task: TaskName
+) -> None:
+    """가정이면 LLM이 실제 조건으로 뽑아도 state가 그대로다(C3)."""
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_income(task))
+
+    await _run_turn("key", {**TURN, "state": SAVED_STATE}, text)
+
+    assert run_turn_calls["state"] == [SAVED_STATE]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("state", [{}, {"conditions": None}, {"conditions": {}}])
+async def test_run_turn_saves_first_condition(run_turn_calls, monkeypatch, state) -> None:
+    """저장된 조건이 하나도 없어도 첫 조건을 저장한다."""
+    monkeypatch.setattr(
+        agent, "get_intent_llm", lambda: llm_with_income(TaskName.JUDGE_ELIGIBILITY)
+    )
+
+    await _run_turn("key", {**TURN, "state": state}, "월급 300인데 지원돼?")
+
+    assert run_turn_calls["state"] == [
+        {"conditions": {"income": {"householdMonthlyKrw": 3_000_000}}}
+    ]

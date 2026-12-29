@@ -1,0 +1,67 @@
+"""대화 조건 저장. (Part: 에이전트 / 담당: 소민)
+
+LLM이 뽑은 조건 중 저장할 것을 고르고, 저장된 조건과 합친다.
+가정("월급이 오르면?")은 저장하지 않는다. 저장하면 다음 판정이 틀어진다(REQ-020).
+"""
+
+from copy import deepcopy
+from typing import Any
+
+from app.agent.intent import Intent, Scope, SlotPath, TaskName, collect_slots
+
+# 띄어쓰기 없이 적는다. "월세 48이면 지원 대상이야?"처럼 실제 조건에도 쓰는 "~이면"은 넣지 않는다
+HYPOTHETICAL_WORDS = (
+    "만약",
+    "만일",
+    "치면",
+    "가정하",
+    "된다면",
+    "되면",
+    "오르면",
+    "늘어나면",
+    "줄어들면",
+    "바꾸면",
+)
+
+
+# 실제 조건을 저장하는 Task. docs/agent/task-catalog.md "상태 변경" 열과 같다
+TASKS_SAVING_CONDITIONS = (TaskName.RECOMMEND_REGIONS, TaskName.JUDGE_ELIGIBILITY)
+
+
+def sounds_hypothetical(text: str) -> bool:
+    """문장에 가정하는 말이 있는지 본다."""
+    normalized = text.replace(" ", "")
+    return any(word in normalized for word in HYPOTHETICAL_WORDS)
+
+
+def choose_changes(text: str, intent: Intent) -> dict[SlotPath, Any]:
+    """이번 문장에서 저장할 조건을 고른다. 저장할 것이 없으면 빈 dict."""
+    if intent.task not in TASKS_SAVING_CONDITIONS or sounds_hypothetical(text):
+        return {}
+    return collect_slots(intent.slots, Scope.CONDITIONS)
+
+
+def update_state(state: dict[str, Any], text: str, intent: Intent) -> dict[str, Any]:
+    """완료 보고에 넣을 state를 만든다. 저장할 조건이 없으면 받은 state를 그대로 돌려준다.
+
+    conditions만 바꾼다. 버전은 Spring이 conditions를 비교해 올린다(상태 설계서 4.1절).
+    """
+    changes = choose_changes(text, intent)
+    if not changes:
+        return state
+    # conditions는 아직 없거나 null일 수 있다
+    return {**state, "conditions": merge_conditions(state.get("conditions") or {}, changes)}
+
+
+def merge_conditions(conditions: dict[str, Any], changes: dict[SlotPath, Any]) -> dict[str, Any]:
+    """저장된 조건에 바뀐 것만 덮어쓴다. 나머지는 그대로 두고, 받은 dict는 고치지 않는다."""
+    merged = deepcopy(conditions)
+    for path, value in changes.items():
+        *parents, last = path.split(".")
+        target = merged
+        for key in parents:
+            if target.get(key) is None:  # 아직 받지 않은 조건은 키가 없거나 null이다
+                target[key] = {}
+            target = target[key]
+        target[last] = value
+    return merged
