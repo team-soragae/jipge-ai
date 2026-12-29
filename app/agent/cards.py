@@ -23,8 +23,41 @@ def _estimate_range_props(estimate: dict[str, Any] | None) -> dict[str, Any] | N
     }
 
 
+# 지역 카드: docs/tools/housing_recommend_regions.md 7절
+# 라벨은 fallbackText에만 쓴다. 화면 문구는 React가 정한다.
+STRENGTH_LABELS = {
+    "COMMUTE": "통근",
+    "COST": "비용",
+    "SAFETY": "안전",
+    "CONVENIENCE": "편의시설",
+    "PARK": "공원",
+}
+# 거래 유형을 하나만 골랐거나 NOT_COMPARABLE이면 라벨이 없어 문장에서 뺀다
+TYPE_ADVICE_LABELS = {
+    "MARKET_JEONSE": "전세 유리",
+    "MARKET_MONTHLY": "월세 유리",
+    "SIMILAR": "전월세 비슷",
+    "ONLY_JEONSE_FITS": "전세만 예산 내",
+    "ONLY_MONTHLY_FITS": "월세만 예산 내",
+}
+AREA_BAND_LABELS = {
+    "UNDER_20": "20㎡ 이하",
+    "A20_40": "20~40㎡",
+    "A40_60": "40~60㎡",
+    "OVER_60": "60㎡ 초과",
+}
+BUILDING_TYPE_LABELS = {
+    "APT": "아파트",
+    "ROW_HOUSE": "연립·다세대",
+    "OFFICETEL": "오피스텔",
+    "DETACHED": "단독·다가구",
+}
+MAX_FALLBACK_REGIONS = 5  # fallbackText에 적는 지역은 최대 5개 (7절 템플릿)
+
+
 def _region_props(region: dict[str, Any]) -> dict[str, Any]:
     """추천 지역 하나를 카드용 camelCase dict로 옮긴다. 값은 바꾸지 않는다."""
+    advice = region["type_advice"]
     return {
         "rank": region["rank"],
         "bjdCode": region["bjd_code"],
@@ -43,38 +76,112 @@ def _region_props(region: dict[str, Any]) -> dict[str, Any]:
             }
             for price in region["market_prices"]
         ],
+        # 전환율·금리는 실제로 비교했을 때(MARKET_*, SIMILAR)만 값이 있다 (D-27)
         "typeAdvice": {
-            "recommendedType": region["type_advice"]["recommended_type"],
-            "reasonCode": region["type_advice"]["reason_code"],
+            "recommendedType": advice["recommended_type"],
+            "reasonCode": advice["reason_code"],
+            "conversionRate": advice.get("conversion_rate"),
+            "baseRate": advice.get("base_rate"),
+            "baseMonth": advice.get("base_month"),
         },
         "strengthFactors": region["strength_factors"],
     }
 
 
+def _work_location_props(location: dict[str, Any] | None) -> dict[str, Any] | None:
+    """통근 기준 이름표("강남역"). 사용자가 말한 원문이 아니라 찾은 역·동 이름이다."""
+    if location is None:
+        return None
+    return {"kind": location["kind"], "label": location["label"]}
+
+
+def _region_fallback(region: dict[str, Any]) -> str:
+    """지역 하나의 요약. 예: 동대문구 청량리동(예상 통근 31분, 강점 통근·비용, 월세 유리)"""
+    parts = [f"예상 통근 {region['commute_minutes']}분"]
+    strengths = [STRENGTH_LABELS.get(f, f) for f in region["strength_factors"]]
+    if strengths:
+        parts.append(f"강점 {'·'.join(strengths)}")
+    advice = TYPE_ADVICE_LABELS.get(region["type_advice"]["reason_code"] or "")
+    if advice:
+        parts.append(advice)
+    return f"{region['sigungu_name']} {region['dong_name']}({', '.join(parts)})"
+
+
+def _krw_label(won: int) -> str:
+    """금액을 읽기 쉽게. 550000 → 55만원, 110000000 → 1억 1,000만원."""
+    if won % 10_000:
+        return f"{won:,}원"
+    eok, man = divmod(won // 10_000, 10_000)
+    if eok and man:
+        return f"{eok}억 {man:,}만원"
+    if eok:
+        return f"{eok}억원"
+    return f"{man:,}만원"
+
+
+def _relax_fallback(suggestion: dict[str, Any]) -> str | None:
+    """완화 제안 하나의 문장. 모르는 경로면 None(문장에서 뺀다).
+
+    면적·유형 제안은 바꾼 뒤의 전체 목록만 오므로 "~로 넓히면"으로 쓴다.
+    """
+    path, value, count = suggestion["path"], suggestion["value"], suggestion["region_count"]
+    if path == "conditions.commute.maxMinutes":
+        condition = f"최대 통근 {value}분이면"
+    elif path == "conditions.housing.areaBands":
+        condition = f"면적을 {'·'.join(AREA_BAND_LABELS.get(v, v) for v in value)}로 넓히면"
+    elif path == "conditions.housing.buildingTypes":
+        if set(value) >= set(BUILDING_TYPE_LABELS):
+            condition = "주택 유형을 전체로 넓히면"
+        else:
+            labels = "·".join(BUILDING_TYPE_LABELS.get(v, v) for v in value)
+            condition = f"주택 유형을 {labels}로 넓히면"
+    elif path == "conditions.budget.monthlyRentMaxKrw":
+        condition = f"월세 상한 {_krw_label(value)}이면"
+    elif path == "conditions.budget.depositMaxKrw":
+        condition = f"보증금 상한 {_krw_label(value)}이면"
+    else:
+        return None
+    return f"{condition} {count}곳"
+
+
+def _region_card_fallback(regions: list[dict[str, Any]], relax: list[dict[str, Any]]) -> str:
+    """7절 fallbackText 템플릿. 사용자 주소와 예산 원값은 넣지 않는다(공통 계약 7.1)."""
+    if regions:
+        items = " / ".join(
+            f"{i}. {_region_fallback(region)}"
+            for i, region in enumerate(regions[:MAX_FALLBACK_REGIONS], start=1)
+        )
+        return f"추천 동네 {len(regions)}곳: {items}"
+    phrases = [text for text in map(_relax_fallback, relax) if text]
+    if phrases:
+        return f"조건에 맞는 동네가 없어요. 바꿔 볼 조건: {' / '.join(phrases)}"
+    return "조건에 맞는 동네를 찾지 못했어요. 예산이나 통근 조건을 바꿔 다시 찾아 주세요."
+
+
 def build_region_card(result: dict[str, Any]) -> dict[str, Any]:
     """housing_recommend_regions ToolResult로 RegionRecommendationCard를 만든다.
 
-    props 필드와 fallbackText 문장은 임시다(지역추천 명세 7절 [담당자 확인 필요]).
+    결과가 없으면 regions가 빈 목록이고, 조건 완화 제안을 relaxSuggestions에 넣는다.
+    제안 버튼은 path·value를 conditions.update로 그대로 보낸다(Agent 인터페이스 명세).
     """
-    regions = result["data"]["regions"]
+    data = result["data"]
+    regions = data["regions"]
+    relax = data["relax_suggestions"]
     props = {
         "regions": [_region_props(region) for region in regions],
-        "relaxSuggestions": result["data"]["relax_suggestions"],
+        "relaxSuggestions": [
+            {"path": s["path"], "value": s["value"], "regionCount": s["region_count"]}
+            for s in relax
+        ],
+        "workLocation": _work_location_props(data.get("work_location")),
         "evaluationDate": result["basis"]["evaluation_date"],
     }
-
-    # TODO: 결과 없음(regions가 빈 목록)일 때 완화 제안 문장. M1 목업은 항상 결과가 있다
-    first = regions[0]
-    fallback_text = (
-        f"추천 지역 {len(regions)}곳: 1위 {first['sigungu_name']} {first['dong_name']}"
-        f"(통근 {first['commute_minutes']}분)"
-    )
 
     return {
         "type": "RegionRecommendationCard",
         "schemaVersion": 1,
         "props": props,
-        "fallbackText": fallback_text,
+        "fallbackText": _region_card_fallback(regions, relax),
     }
 
 

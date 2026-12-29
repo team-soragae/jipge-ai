@@ -388,6 +388,12 @@ def test_building_relax_adds_all_unchosen_types():
     ]
 
 
+def test_building_relax_is_skipped_when_all_types_still_find_nothing():
+    # 유형을 4종 다 넣어도 예산(1억, 1.5배까지)을 넘으면 유형 제안을 하지 않는다 (ai #70)
+    cands = [dong("A", [jeonse(50_000, building=DETACHED)])]
+    assert relax_suggestions(cands, cond(buildings=(OFFICETEL,))) == []
+
+
 def test_rent_relax_steps_by_50k_up_to_150_percent():
     c = cond(deposit_krw=10_000_000, rent_krw=400_000, rent_types=(MONTHLY,))
     near = [dong("A", [monthly(1_000, 50)])]  # 40 → 45 → 50만원에서 1곳
