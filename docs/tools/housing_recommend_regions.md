@@ -256,6 +256,7 @@ ToolResult의 추천 순위·시세·통근·판정·근거를 값 변경 없이
 | `conditions.commute.maxMinutes` | 항상 | `HOUSING_COMMUTE_REQUIRED` |
 | `conditions.budget.depositMaxKrw` | 항상 | `HOUSING_DEPOSIT_REQUIRED` |
 | `conditions.budget.monthlyRentMaxKrw` | 월세 선택 | `HOUSING_MONTHLY_RENT_REQUIRED` |
+| `conditions.housing.rentTypes` | 항상 | `HOUSING_RENT_TYPE_REQUIRED` |
 
 전월세 reason code (설계서 6):
 
@@ -352,3 +353,4 @@ INPUT 오류 3개(`HOUSING_ADDRESS_*`)는 모두 422다. 직장 위치 찾기와
 | 2026-12-28 | v0.5 | ai #43: 조건 바꿔 다시 추천(5.1). 병합·입력 만들기는 Runtime, Tool은 상태 없이 전체 조건으로 다시 계산, 완화 제안 적용 결과 확인 테스트, 검수 기준 1줄 추가 | 혜빈 / - |
 | 2026-12-29 | v0.6 | ai #70: 7절 `props` 필드 표 추가(전환율·금리·기준 월, `workLocation`, `relaxSuggestions` camelCase), 완화 제안 문장을 전체 목록 기준으로 바꿈, 카드 = Tool 결과 테스트 | 혜빈 / - |
 | 2026-12-29 | v0.6 | PR #140 리뷰 반영(소민): 제안 버튼은 `path`·`value`를 그대로 보내지 않고 `conditions.update` payload를 만들어 보낸다고 고침(5.1·6.2·7절, payload 예시 추가) | 혜빈 / - |
+| 2026-12-30 | v0.6 | PR #144 리뷰 반영(소민): 9절 표에 빠져 있던 거래 유형(`rent_types`, 4절 필수) 행 `HOUSING_RENT_TYPE_REQUIRED` 추가(ai #145에서 쓰는 코드) | 혜빈 / - |
