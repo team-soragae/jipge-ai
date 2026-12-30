@@ -1,11 +1,11 @@
-"""등기부 서비스: 업로드·추출·조회·취소·분석 흐름. (ai #61, 담당: 화영 / 분석 흐름: 소민 M1)
+"""등기부 서비스: 업로드·추출·조회·확인·취소·분석 흐름. (ai #61, 담당: 화영 / 분석 흐름: 소민 M1)
 
 라우터(router.py)는 HTTP만 맡고, 순서와 상태 변경은 여기서 한다.
 저장·검사는 같은 폴더의 부품을 부른다.
 - upload.py   파일 크기·형식 검사
 - store.py    Valkey 임시 저장소(암호화, 1시간)
 - extract.py  추출(지금은 mock, #60에서 OCR)
-- fields.py   필수 항목·발급일 검사, 저장할 값 거르기
+- fields.py   필수 항목·발급일 검사, 저장할 값 거르기, 사용자가 고친 값 반영
 
 Valkey 연결(Redis)은 라우터가 get_valkey()로 꺼내 인자로 넘긴다(AGENTS.md 3절).
 주소·소유자 등 추출값과 파일 내용은 로그에 남기지 않는다(설계서 11.1, NFR-017).
@@ -22,10 +22,11 @@ from ulid import ULID
 from app.api.runs import publish_run_error, start_run
 from app.api.streams import publish_event
 from app.clients import spring
-from app.core.exceptions import JipgeError
+from app.core.exceptions import DomainError, JipgeError
 from app.domains.contract.document import store
 from app.domains.contract.document.extract import extract_fields
 from app.domains.contract.document.fields import (
+    apply_updates,
     issued_date_warning,
     keep_known_fields,
     missing_required,
@@ -36,6 +37,8 @@ from app.domains.contract.schemas import (
     AnalyzeResponse,
     DocumentField,
     DocumentResponse,
+    UpdateFieldsRequest,
+    UpdateFieldsResponse,
     UploadForm,
     UploadResponse,
 )
@@ -57,6 +60,13 @@ class DocumentNotEditableError(JipgeError):
     status_code = status.HTTP_409_CONFLICT
     code = "DOCUMENT_NOT_EDITABLE"
     message = "지금 서류 상태에서는 할 수 없는 요청이에요."
+
+
+class RequiredFieldsMissingError(DomainError):
+    """발급일·주소·소유자 없이 분석을 요청했을 때(REQ-042). detail에 비어 있는 항목을 담는다."""
+
+    code = "REQUIRED_FIELDS_MISSING"
+    message = "필수 항목을 입력하면 분석할 수 있어요."
 
 
 def _today() -> date:
@@ -174,6 +184,36 @@ async def get_document(valkey: Redis, document_id: str, owner_id: str) -> Docume
     )
 
 
+async def update_fields(
+    valkey: Redis, document_id: str, owner_id: str, body: UpdateFieldsRequest
+) -> UpdateFieldsResponse:
+    """사용자가 확인·수정한 값을 임시 저장소에 저장한다(REQ-041).
+
+    확인할 단계(REVIEW)에서만 고칠 수 있다. 필수 항목이 비어도 저장은 되고, 분석할 때 막는다.
+    """
+    # valkey에서 기존 문서 가져오기
+    document = await store.load(valkey, document_id, owner_id)
+    # 수정 가능한 상태가 아닌 경우
+    if document["status"] != store.STATUS_REVIEW:
+        raise DocumentNotEditableError()
+
+    # 수정 요청 데이터를 딕셔너리로 변환
+    updates = {
+        item["key"]: item["value"] for item in body.model_dump(mode="json", by_alias=True)["fields"]
+    }
+    # 기존 데이터에 수정 내용 반영
+    fields = apply_updates(document["fields"], updates)
+    # 저장소에는 정해진 항목·키만 넣는다(추출값을 저장할 때와 같은 규칙)
+    document["fields"] = keep_known_fields(fields)
+    # valkey에 수정된 문서 저장
+    if not await store.save(valkey, document):
+        raise store.DocumentExpiredError()  # 읽고 저장하는 사이에 만료됨
+    return UpdateFieldsResponse(
+        missing_required=missing_required(document["fields"]),
+        issued_date_warning=issued_date_warning(document["fields"], _today()),
+    )
+
+
 async def cancel_document(valkey: Redis, document_id: str, owner_id: str) -> None:
     """취소. 입력값·추출값을 즉시 지우고 CANCELLED 상태만 남긴다(REQ-045).
 
@@ -186,31 +226,45 @@ async def cancel_document(valkey: Redis, document_id: str, owner_id: str) -> Non
 
 
 # ---------------------------------------------------------------------------
-# 분석 진행 (M1 목업, #63에서 바꿈)
+# 분석 진행 (검사는 실제, 분석 결과는 아직 M1 목업)
 # ---------------------------------------------------------------------------
 
 
 async def analyze_document(
+    valkey: Redis,
     document_id: str,
     body: AnalyzeRequest,
-    subject: dict[str, str],
+    owner_id: str,
+    jwt: str | None,
     background_tasks: BackgroundTasks,
 ) -> AnalyzeResponse:
-    """작업 번호를 만들고 분석은 응답 뒤에 돌린다."""
-    # TODO(#63): 아래를 문서 저장소에 붙인다
-    #   - documentId가 있는지, 본인 것인지 확인 (지금은 아무 id나 받는다)
-    #   - 필수 항목(발급일·주소·소유자) 검사 → 422 REQUIRED_FIELDS_MISSING (명세 137행, REQ-042)
+    """분석할 수 있는 서류인지 확인하고, 작업 번호를 만든다. 분석은 응답 뒤에 돌린다.
+
+    화면의 버튼이 막혀 있어도 서버에서 다시 검사한다(REQ-042). 막히면 작업을 만들지 않는다.
+    jwt: 세션 JWT. Spring 실행 접수에 쓴다. 약관 동의 전이면 Spring의 403이 그대로 화면에 간다.
+    """
+    # 서류를 꺼내서 본인 확인
+    document = await store.load(valkey, document_id, owner_id)
+    # 값을 다 추출한 상태
+    if document["status"] != store.STATUS_REVIEW:
+        raise DocumentNotEditableError()
+    if missing := missing_required(document["fields"]):
+        raise RequiredFieldsMissingError(detail={"missingRequired": missing})
+    # 실행 토큰을 받는다. 결과를 저장할 때 subject와 같이 돌려줘야 한다(운영에서 없으면 403)
+    accepted = await spring.accept_run(jwt)
+
     run_id, key = await start_run("등기부를 분석하고 있어요")
-    background_tasks.add_task(_run_analyze, key, document_id, body, subject)
+    background_tasks.add_task(_run_analyze, key, document_id, body, accepted)
     return AnalyzeResponse(run_id=run_id)
 
 
 async def _run_analyze(
-    key: str, document_id: str, body: AnalyzeRequest, subject: dict[str, str]
+    key: str, document_id: str, body: AnalyzeRequest, accepted: dict[str, Any]
 ) -> None:
     """응답 뒤에 실행한다. 목업 보고서 → Spring 저장(runs/complete + riskAnalysis) → done.
 
     runs.py _run_tool과 같은 흐름이다. 다른 점은 이력 목록용 riskAnalysis를 같이 보내는 것.
+    accepted는 Spring 실행 접수 응답이다. subject와 runToken을 저장할 때 그대로 돌려준다.
     """
     try:
         # M1 목업 두 개 (모두 합성 데이터)
@@ -222,7 +276,7 @@ async def _run_analyze(
 
         result_id = f"res_{ULID()}"
         report = {
-            "subject": subject,
+            "subject": accepted["subject"],
             "conversationId": body.conversation_id,
             "results": [
                 {
@@ -241,7 +295,7 @@ async def _run_analyze(
             # [확인] 설계서 9.4절은 components[]로 보내자고 제안했다.
             #   대화에서 누른 경우 카드를 어디 붙일지는 명세에 없다
         }
-        completed = await spring.complete_run(report)
+        completed = await spring.complete_run(report, accepted["runToken"])
         await publish_event(key, "done", {"resultId": completed["resultIds"][0]})
     except Exception as exc:
         # 주소·소유자 등 추출값은 로그에 남기지 않는다(설계서 11.1, NFR-017)
