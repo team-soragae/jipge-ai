@@ -1,19 +1,222 @@
-"""키워드 의도 분류 (M1 임시). (Part: 에이전트 / 담당: 소민)
+"""의도 분류와 조건 추출. (Part: 에이전트 / 담당: 소민)
 
-사용자 문장에 든 키워드로 Agent Task를 고른다. LLM을 쓰지 않는다.
-M1 이후 LLM 분석 노드(Intent, ai#23)로 바꾸면 이 파일은 지운다.
+사용자 문장에서 Agent Task와 조건을 뽑는다. LLM이 없거나 실패하면 키워드로 Task만 고른다.
+LLM은 말한 그대로의 값과 단위를 뽑고, 원·분·구 코드로 바꾸는 것은 코드가 한다.
+LLM 함수는 밖에서 받는다. 제공사가 바뀌어도 이 파일은 그대로다(ai#23).
 """
 
+import logging
+import math
+from collections.abc import Awaitable, Callable
 from enum import StrEnum
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+logger = logging.getLogger(__name__)
 
 
+# 값은 UPPER_SNAKE_CASE (공통 계약 2.1절, docs/agent/task-catalog.md)
+# 독스트링은 JSON 스키마에 들어가 LLM도 읽는다. 개발자용 설명은 주석에 쓴다
 class TaskName(StrEnum):
-    """Agent Task 이름. 값은 UPPER_SNAKE_CASE (공통 계약 2.1절, docs/agent/task-catalog.md)."""
+    """사용자가 원하는 작업의 종류."""
 
     RECOMMEND_REGIONS = "RECOMMEND_REGIONS"
     JUDGE_ELIGIBILITY = "JUDGE_ELIGIBILITY"
+    SIMULATE_ELIGIBILITY = "SIMULATE_ELIGIBILITY"
+    FIND_NOTICES = "FIND_NOTICES"
+    SEARCH_NOTICE_TEXT = "SEARCH_NOTICE_TEXT"
+    START_RISK_ANALYSIS = "START_RISK_ANALYSIS"
+    ASK_RISK_REPORT = "ASK_RISK_REPORT"
 
 
+class Scope(StrEnum):
+    """conditions는 지금 사실이거나 실제로 원하는 조건, whatIf는 아직 일어나지 않은 가정."""
+
+    CONDITIONS = "conditions"
+    WHAT_IF = "whatIf"
+
+
+# 값은 state 경로다. state에서는 앞에 `conditions.`가 붙는다(상태 설계서 3.1절)
+class SlotPath(StrEnum):
+    WORK_ADDRESS = "work.address"
+    COMMUTE_MAXMINUTES = "commute.maxMinutes"
+    BUDGET_DEPOSITMAXKRW = "budget.depositMaxKrw"
+    BUDGET_MONTHLYRENTMAXKRW = "budget.monthlyRentMaxKrw"
+    HOUSING_RENTTYPES = "housing.rentTypes"
+    PREFERENCES = "preferences"
+    REGION_SIGUNGUCODES = "region.sigunguCodes"
+    INCOME_HOUSEHOLDMONTHLYKRW = "income.householdMonthlyKrw"
+    ASSET_OWNSHOME = "asset.ownsHome"
+    LEASE_SIGUNGUCODE = "lease.sigunguCode"
+    LEASE_DEPOSITKRW = "lease.depositKrw"
+    LEASE_MONTHLYRENTKRW = "lease.monthlyRentKrw"
+
+
+class Unit(StrEnum):
+    """숫자의 단위. 숫자가 아니면 NONE."""
+
+    NONE = "NONE"
+    WON = "WON"
+    MANWON = "MANWON"
+    MINUTES = "MINUTES"
+    HOURS = "HOURS"
+
+
+class Period(StrEnum):
+    """소득의 기간. 소득이 아니면 NONE."""
+
+    NONE = "NONE"
+    MONTH = "MONTH"
+    YEAR = "YEAR"
+
+
+class SlotItem(BaseModel):
+    """사용자가 말한 조건 하나."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scope: Scope
+    path: SlotPath
+    value: str = Field(
+        description="말한 값. 금액과 시간은 숫자만 쓴다. 예: 보증금 1억 2천은 12000(단위 MANWON). "
+        "지역은 구 이름, 거래 유형은 JEONSE나 MONTHLY, 집 보유는 true나 false, "
+        "중요하게 보는 것은 COMMUTE, COST, SAFETY, CONVENIENCE, PARK 중 하나"
+    )
+    unit: Unit
+    period: Period
+
+
+class Intent(BaseModel):
+    """사용자 문장의 의도와 조건."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # 기본값을 주지 않는다. LLM이 키를 빼먹은 실패를 "해당 없음"으로 오해하지 않기 위해서다
+    task: TaskName | None = Field(
+        description="사용자가 원하는 작업. 목록의 어느 작업에도 해당하지 않으면 null"
+    )
+    slots: list[SlotItem] = Field(
+        description="사용자가 말한 조건. 말하지 않은 조건은 넣지 않는다. "
+        "값이 여러 개면 하나씩 나눈다"
+    )
+
+
+# 문장을 받아 await하면 Intent가 나오는 함수
+IntentLLM = Callable[[str], Awaitable[Intent]]
+
+
+# ---------------------------------------------------------------------------
+# 조건 변환: LLM이 뽑은 글자 → state에 넣을 값
+# ---------------------------------------------------------------------------
+SEOUL_SIGUNGU_CODES = {
+    "종로구": "11110",
+    "중구": "11140",
+    "용산구": "11170",
+    "성동구": "11200",
+    "광진구": "11215",
+    "동대문구": "11230",
+    "중랑구": "11260",
+    "성북구": "11290",
+    "강북구": "11305",
+    "도봉구": "11320",
+    "노원구": "11350",
+    "은평구": "11380",
+    "서대문구": "11410",
+    "마포구": "11440",
+    "양천구": "11470",
+    "강서구": "11500",
+    "구로구": "11530",
+    "금천구": "11545",
+    "영등포구": "11560",
+    "동작구": "11590",
+    "관악구": "11620",
+    "서초구": "11650",
+    "강남구": "11680",
+    "송파구": "11710",
+    "강동구": "11740",
+}
+# 허용 값은 상태 설계서 3.2절, housing_recommend_regions 명세와 같다
+ALLOWED_VALUES = {
+    SlotPath.HOUSING_RENTTYPES: {"JEONSE", "MONTHLY"},
+    SlotPath.PREFERENCES: {"COMMUTE", "COST", "SAFETY", "CONVENIENCE", "PARK"},
+}
+SIGUNGU_PATHS = {SlotPath.REGION_SIGUNGUCODES, SlotPath.LEASE_SIGUNGUCODE}
+LIST_PATHS = {SlotPath.HOUSING_RENTTYPES, SlotPath.REGION_SIGUNGUCODES, SlotPath.PREFERENCES}
+NUMBER_PATHS = {
+    SlotPath.COMMUTE_MAXMINUTES,
+    SlotPath.BUDGET_DEPOSITMAXKRW,
+    SlotPath.BUDGET_MONTHLYRENTMAXKRW,
+    SlotPath.INCOME_HOUSEHOLDMONTHLYKRW,
+    SlotPath.LEASE_DEPOSITKRW,
+    SlotPath.LEASE_MONTHLYRENTKRW,
+}
+
+
+def _to_number(text: str, unit: Unit, period: Period) -> int | None:
+    """금액은 원, 시간은 분, 소득은 월 단위 정수로 바꾼다."""
+    try:
+        number = float(text.replace(",", ""))
+    except ValueError:
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    if unit == Unit.MANWON:
+        number *= 10_000
+    if unit == Unit.HOURS:
+        number *= 60
+    if period == Period.YEAR:
+        number /= 12
+    return round(number)
+
+
+def convert_slot(slot: SlotItem) -> Any | None:
+    """말한 값을 state에 넣을 값으로 바꾼다. 바꿀 수 없으면 None."""
+    text = slot.value.strip()
+    if slot.path in NUMBER_PATHS:
+        return _to_number(text, slot.unit, slot.period)
+    if slot.path in SIGUNGU_PATHS:
+        return SEOUL_SIGUNGU_CODES.get(text if text.endswith("구") else f"{text}구")
+    if slot.path == SlotPath.ASSET_OWNSHOME:
+        return {"true": True, "false": False}.get(text.lower())
+    if slot.path in ALLOWED_VALUES:
+        return text if text in ALLOWED_VALUES[slot.path] else None
+    return text or None
+
+
+def collect_slots(slots: list[SlotItem], scope: Scope) -> dict[SlotPath, Any]:
+    """한 범위의 조건을 {경로: 값}으로 모은다. 확실하지 않은 조건은 뺀다.
+
+    - 바꿀 수 없는 값은 뺀다. 예: 구 이름이 아닌 "서울"
+    - 값이 하나여야 하는 조건에 서로 다른 값이 오면 어느 쪽인지 알 수 없어 뺀다
+    """
+    found: dict[SlotPath, list[Any]] = {}
+    for slot in slots:
+        if slot.scope != scope:
+            continue
+        value = convert_slot(slot)
+        if value is None:
+            # 값은 남기지 않는다. 소득이나 위치가 들어갈 수 있다(common.md 6절)
+            logger.info("바꿀 수 없는 조건을 뺀다: %s", slot.path)
+            continue
+        values = found.setdefault(slot.path, [])
+        if value not in values:
+            values.append(value)
+
+    collected: dict[SlotPath, Any] = {}
+    for path, values in found.items():
+        if path in LIST_PATHS:
+            collected[path] = values
+        elif len(values) == 1:
+            collected[path] = values[0]
+        else:
+            logger.info("값이 서로 다른 조건을 뺀다: %s", path)
+    return collected
+
+
+# ---------------------------------------------------------------------------
+# 의도 분류
+# ---------------------------------------------------------------------------
 # 앞에서부터 검사해 처음 걸린 Task를 고른다. "월세"처럼 두 Task에 다 나오는 말이 있어
 # 더 구체적인 정책 키워드를 먼저 둔다. 키워드는 띄어쓰기 없이 적는다.
 TASK_KEYWORDS: list[tuple[TaskName, tuple[str, ...]]] = [
@@ -35,3 +238,16 @@ def classify_task(text: str) -> TaskName | None:
         if any(keyword in normalized for keyword in keywords):
             return task
     return None
+
+
+async def extract_intent(text: str, llm: IntentLLM | None) -> Intent:
+    """LLM으로 의도와 조건을 뽑는다. LLM이 없거나 실패하면 키워드로 의도만 고른다."""
+    if llm is None:
+        return Intent(task=classify_task(text), slots=[])
+    try:
+        return await llm(text)
+    # 네트워크 오류·시간 초과·응답 검증 실패를 모두 키워드로 대신하므로 넓게 잡는다
+    except Exception as exc:
+        # 예외 종류만 남긴다. 메시지에는 사용자 문장이 들어갈 수 있다(common.md 6절)
+        logger.warning("의도 분석 LLM 실패, 키워드로 분류: %s", type(exc).__name__)
+        return Intent(task=classify_task(text), slots=[])
