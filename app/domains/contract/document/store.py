@@ -21,14 +21,19 @@ Valkey 연결(Redis)은 함수 인자로 받는다. 진입점(라우터)이 get_
 
 키를 고칠 때는 "있을 때만, 남은 만료 시간은 그대로"(xx·keepttl)로 쓴다.
 취소·만료로 키가 지워진 뒤에 늦게 끝난 추출이 키를 다시 만들지 않게 하기 위해서다.
+
+읽고 고쳐 쓰는 일(확인·수정, 분석 시작, 취소)은 update()로 한다. 읽은 뒤 다른 요청이 먼저 고쳤으면
+다시 읽고 처음부터 한다. 버튼을 두 번 눌러 분석이 두 번 돌거나, 취소한 추출값이 되살아나지 않는다.
 """
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fastapi import status
 from redis.asyncio import Redis
+from redis.exceptions import WatchError
 from ulid import ULID
 
 from app.core.exceptions import JipgeError, NotFoundError
@@ -37,6 +42,7 @@ from app.domains.contract.document.crypto import UndecryptableError, decrypt, en
 DOCUMENT_TTL = timedelta(hours=1)  # 원본·추출값 보관 1시간 (D-19)
 DOCUMENT_KEY = "contract:document:{document_id}"
 DOCUMENT_ID_PREFIX = "doc_"
+UPDATE_ATTEMPTS = 5  # 다른 요청과 겹쳤을 때 다시 해 보는 횟수
 
 STATUS_EXTRACTING = "EXTRACTING"  # 업로드 완료, 추출 중
 STATUS_REVIEW = "REVIEW"  # 추출 완료, 사용자 확인·수정 대기
@@ -138,18 +144,62 @@ async def save(valkey: Redis, document: dict[str, Any]) -> bool:
     return bool(saved)
 
 
+async def update(
+    valkey: Redis, document_id: str, owner_id: str, change: Callable[[dict[str, Any]], None]
+) -> dict[str, Any]:
+    """문서를 읽어 change로 고치고 저장한다. 저장한 문서를 돌려준다.
+
+    change는 받은 문서를 직접 고치는 함수이다.
+    고칠 수 없는 상태면 예외를 내고, 그러면 저장하지 않는다.
+    겹치면 다시 부르므로 change에서 다른 일(이벤트 보내기 등)을 하지 않는다.
+    없거나 다른 회원 것이면 404, 만료됐으면 410.
+    """
+    key = _key(document_id)
+    # 동시에 같은 문서를 수정하는 상황이 자주 발생하지 않을 것으로 가정
+    # 따라서 비관적 락이 아닌 낙관적 락을 적용
+    # WATCH를 이용한 낙관적 동시성 제어를 위해 트랜잭션 Pipeline을 생성
+    # .pipeline(): Redis 명령을 모아서 실행할 Pipeline 객체를 생성
+    async with valkey.pipeline(transaction=True) as pipe:
+        # Redis에서 동시 수정 충돌이 발생했을 때 재시도
+        for attempt in range(1, UPDATE_ATTEMPTS + 1):
+            # 낙관적 락(다른 요청의 변경 감지, 락 획득X)
+            # 특정 Redis Key 감시
+            # 이후 해당 Key의 값이 다른 클라이언트에 의해 변경되면 execute가 WatchError를 낸다
+            await pipe.watch(key)
+            document = await load(pipe, document_id, owner_id)
+            change(document)
+            # 트랜잭션 시작
+            pipe.multi()
+            # 문서 저장 명령을 Pipeline 큐에 등록 (execute() 호출 시 실행)
+            pipe.set(key, _dump(document), xx=True, keepttl=True)
+            try:
+                # 큐에 등록된 Redis 명령들을 등록 순서대로 실행(하나의 원자적인 트랜잭션으로 처리)
+                (saved,) = await pipe.execute()
+            except WatchError:
+                if attempt == UPDATE_ATTEMPTS:
+                    raise
+                continue
+            if not saved:
+                raise DocumentExpiredError()  # 읽고 저장하는 사이에 만료됨
+            return document
+    raise AssertionError("도달하지 않는다")
+
+
+def mark_closed(document: dict[str, Any], status_: str, failure_code: str | None = None) -> None:
+    """입력값·추출값을 지우고 상태만 남긴다. 저장은 하지 않는다."""
+    document.update(status=status_, input={}, fields=[], warnings=[], failureCode=failure_code)
+
+
 async def close(
     valkey: Redis, document: dict[str, Any], status_: str, failure_code: str | None = None
 ) -> bool:
-    """분석 완료·실패·취소: 입력값·추출값을 지우고 상태만 남긴다(D-19, REQ-045)."""
-    closed = {
-        "documentId": document["documentId"],
-        "ownerId": document["ownerId"],
-        "status": status_,
-        "expiresAt": document["expiresAt"],
-        "input": {},
-        "fields": [],
-        "warnings": [],
-        "failureCode": failure_code,
-    }
+    """내용을 지운 서류를 저장하기
+
+    분석 완료·실패: 입력값·추출값을 지우고 상태만 남긴다(D-19, REQ-045).
+    """
+    # 서류 복사본
+    closed = dict(document)
+
+    # 복사본을 비워서 저장한다. 부른 쪽의 document는 바뀌지 않는다
+    mark_closed(closed, status_, failure_code)
     return await save(valkey, closed)

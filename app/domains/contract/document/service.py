@@ -1,4 +1,4 @@
-"""등기부 서비스: 업로드·추출·조회·확인·취소·분석 흐름. (ai #61, 담당: 화영 / 분석 흐름: 소민 M1)
+"""등기부 서비스: 업로드·추출·조회·확인·취소·분석 흐름. (ai #61·#63, 담당: 화영 / 분석 뼈대: 소민)
 
 라우터(router.py)는 HTTP만 맡고, 순서와 상태 변경은 여기서 한다.
 저장·검사는 같은 폴더의 부품을 부른다.
@@ -6,6 +6,7 @@
 - store.py    Valkey 임시 저장소(암호화, 1시간)
 - extract.py  추출(지금은 mock, #60에서 OCR)
 - fields.py   필수 항목·발급일 검사, 저장할 값 거르기, 사용자가 고친 값 반영
+- ../risk/analysis.py  위험분석(건축물대장·시세·판정·보고서)
 
 Valkey 연결(Redis)은 라우터가 get_valkey()로 꺼내 인자로 넘긴다(AGENTS.md 3절).
 주소·소유자 등 추출값과 파일 내용은 로그에 남기지 않는다(설계서 11.1, NFR-017).
@@ -32,6 +33,7 @@ from app.domains.contract.document.fields import (
     missing_required,
 )
 from app.domains.contract.document.upload import read_upload
+from app.domains.contract.risk import analysis
 from app.domains.contract.schemas import (
     AnalyzeRequest,
     AnalyzeResponse,
@@ -42,7 +44,6 @@ from app.domains.contract.schemas import (
     UploadForm,
     UploadResponse,
 )
-from app.tools.mock_results import load_mock_result
 
 logger = logging.getLogger(__name__)
 
@@ -135,23 +136,21 @@ async def extract_document(
         # 추출이 끝난 뒤에 읽는다. 추출(OCR)은 오래 걸려서 그 사이 취소됐을 수 있다
         # 이 시점에 저장된 상태는 아직 EXTRACTING이다(추출은 끝났지만 결과는 아래에서 저장)
         # EXTRACTING이면 그 사이 아무도 상태를 바꾸지 않은 것이라 결과를 저장하고,
-        # 취소 등으로 바뀌었으면 덮어쓰지 않는다
-        document = await store.load(valkey, document_id, owner_id)
-        if document["status"] != store.STATUS_EXTRACTING:
-            # 추출 도중 취소됨. 취소하면 추출값을 지우기로 했으니 저장하지 않는다(REQ-045)
-            logger.info("추출 중 취소된 문서 documentId=%s", document_id)
-        else:
+        # 취소 등으로 바뀌었으면 덮어쓰지 않는다(취소하면 추출값을 지우기로 했다, REQ-045)
+        def save_result(document: dict[str, Any]) -> None:
+            if document["status"] != store.STATUS_EXTRACTING:
+                raise DocumentNotEditableError()
             if failed:
                 document["status"] = store.STATUS_FAILED
                 document["failureCode"] = store.FAILURE_OCR
             else:
                 document["fields"] = fields
                 document["status"] = store.STATUS_REVIEW
-            # 그 사이 만료됐으면 저장하지 않는다(키를 다시 만들지 않음)
-            await store.save(valkey, document)
+
+        await store.update(valkey, document_id, owner_id, save_result)
     except JipgeError:
-        # 추출 도중 만료된 문서. 저장할 곳이 없으니 이벤트만 끝낸다
-        logger.info("추출 중 문서가 사라짐 documentId=%s", document_id)
+        # 추출 도중 취소되거나 만료된 문서. 저장하지 않고 이벤트만 끝낸다
+        logger.info("추출 중 취소·만료된 문서 documentId=%s", document_id)
     except Exception as exc:
         # Valkey 연결 오류 등. 화면이 done을 끝없이 기다리지 않게 error 이벤트를 보낸다
         logger.error("추출값 저장 실패 documentId=%s error=%s", document_id, type(exc).__name__)
@@ -191,23 +190,22 @@ async def update_fields(
 
     확인할 단계(REVIEW)에서만 고칠 수 있다. 필수 항목이 비어도 저장은 되고, 분석할 때 막는다.
     """
-    # valkey에서 기존 문서 가져오기
-    document = await store.load(valkey, document_id, owner_id)
-    # 수정 가능한 상태가 아닌 경우
-    if document["status"] != store.STATUS_REVIEW:
-        raise DocumentNotEditableError()
-
     # 수정 요청 데이터를 딕셔너리로 변환
     updates = {
         item["key"]: item["value"] for item in body.model_dump(mode="json", by_alias=True)["fields"]
     }
-    # 기존 데이터에 수정 내용 반영
-    fields = apply_updates(document["fields"], updates)
-    # 저장소에는 정해진 항목·키만 넣는다(추출값을 저장할 때와 같은 규칙)
-    document["fields"] = keep_known_fields(fields)
-    # valkey에 수정된 문서 저장
-    if not await store.save(valkey, document):
-        raise store.DocumentExpiredError()  # 읽고 저장하는 사이에 만료됨
+
+    def apply(document: dict[str, Any]) -> None:
+        # 수정 가능한 상태가 아닌 경우
+        if document["status"] != store.STATUS_REVIEW:
+            raise DocumentNotEditableError()
+        # 기존 데이터에 수정 내용 반영
+        fields = apply_updates(document["fields"], updates)
+        # 저장소에는 정해진 항목·키만 넣는다(추출값을 저장할 때와 같은 규칙)
+        document["fields"] = keep_known_fields(fields)
+
+    # valkey에서 기존 문서를 읽어 고치고 저장. 그 사이 만료되면 410
+    document = await store.update(valkey, document_id, owner_id, apply)
     return UpdateFieldsResponse(
         missing_required=missing_required(document["fields"]),
         issued_date_warning=issued_date_warning(document["fields"], _today()),
@@ -219,14 +217,17 @@ async def cancel_document(valkey: Redis, document_id: str, owner_id: str) -> Non
 
     분석 중(ANALYZING)에는 취소할 수 없다. 분석이 끝나면 어차피 추출값을 지운다.
     """
-    document = await store.load(valkey, document_id, owner_id)
-    if document["status"] == store.STATUS_ANALYZING:
-        raise DocumentNotEditableError()
-    await store.close(valkey, document, store.STATUS_CANCELLED)
+
+    def cancel(document: dict[str, Any]) -> None:
+        if document["status"] == store.STATUS_ANALYZING:
+            raise DocumentNotEditableError()
+        store.mark_closed(document, store.STATUS_CANCELLED)
+
+    await store.update(valkey, document_id, owner_id, cancel)
 
 
 # ---------------------------------------------------------------------------
-# 분석 진행 (검사는 실제, 분석 결과는 아직 M1 목업)
+# 분석 진행
 # ---------------------------------------------------------------------------
 
 
@@ -243,83 +244,91 @@ async def analyze_document(
     화면의 버튼이 막혀 있어도 서버에서 다시 검사한다(REQ-042). 막히면 작업을 만들지 않는다.
     jwt: 세션 JWT. Spring 실행 접수에 쓴다. 약관 동의 전이면 Spring의 403이 그대로 화면에 간다.
     """
-    # 서류를 꺼내서 본인 확인
-    document = await store.load(valkey, document_id, owner_id)
-    # 값을 다 추출한 상태
+    # 서류를 꺼내서 본인 확인. 안 되는 서류면 Spring을 부르기 전에 끝낸다
+    _check_analyzable(await store.load(valkey, document_id, owner_id))
+    # 실행 토큰을 받는다. 결과를 저장할 때 subject와 같이 돌려줘야 한다(운영에서 없으면 403)
+    accepted = await spring.accept_run(jwt)
+
+    # 상태를 분석 중으로 바꾼다. 버튼을 두 번 눌러도 먼저 바꾼 쪽만 통과하고 나머지는 409다
+    def start(document: dict[str, Any]) -> None:
+        _check_analyzable(document)
+        document["status"] = store.STATUS_ANALYZING
+
+    document = await store.update(valkey, document_id, owner_id, start)
+    try:
+        run_id, key = await start_run("등기부를 분석하고 있어요")
+    except Exception:
+        # 작업을 못 만들었으면 확인 단계로 되돌린다. 그대로 두면 다시 누를 수도 취소할 수도 없다
+        document["status"] = store.STATUS_REVIEW
+        await store.save(valkey, document)
+        raise
+    background_tasks.add_task(_run_analyze, valkey, key, document, body, accepted)
+    return AnalyzeResponse(run_id=run_id)
+
+
+def _check_analyzable(document: dict[str, Any]) -> None:
+    """확인할 단계(REVIEW)이고 필수 항목이 다 있어야 분석할 수 있다."""
     if document["status"] != store.STATUS_REVIEW:
         raise DocumentNotEditableError()
     if missing := missing_required(document["fields"]):
         raise RequiredFieldsMissingError(detail={"missingRequired": missing})
-    # 실행 토큰을 받는다. 결과를 저장할 때 subject와 같이 돌려줘야 한다(운영에서 없으면 403)
-    accepted = await spring.accept_run(jwt)
-
-    run_id, key = await start_run("등기부를 분석하고 있어요")
-    background_tasks.add_task(_run_analyze, key, document_id, body, accepted)
-    return AnalyzeResponse(run_id=run_id)
 
 
 async def _run_analyze(
-    key: str, document_id: str, body: AnalyzeRequest, accepted: dict[str, Any]
+    valkey: Redis,
+    key: str,
+    document: dict[str, Any],
+    body: AnalyzeRequest,
+    accepted: dict[str, Any],
 ) -> None:
-    """응답 뒤에 실행한다. 목업 보고서 → Spring 저장(runs/complete + riskAnalysis) → done.
+    """응답 뒤에 실행한다. 위험분석 → Spring 저장(runs/complete) → 추출값 삭제 → done.
 
     runs.py _run_tool과 같은 흐름이다. 다른 점은 이력 목록용 riskAnalysis를 같이 보내는 것.
     accepted는 Spring 실행 접수 응답이다. subject와 runToken을 저장할 때 그대로 돌려준다.
+    추출값은 성공해도 실패해도 지운다(설계서 2절 B7, REQ-045).
     """
+    document_id = document["documentId"]
     try:
-        # M1 목업 두 개 (모두 합성 데이터)
-        # [확인] 화영의 analyze_risk ToolResult 형식이 아직 없다.
-        #   M1은 카드 목업의 props를 output으로 쓴다
-        report_output = load_mock_result("contract_risk_report_card")["props"]
-        # 사용자가 확인한 추출값. 아직 목업이다. #63에서 저장소의 확인값(마스킹)으로 바꾼다
-        confirmed = {"fields": load_mock_result("contract_registry_document")["fields"]}
-
+        analyzed = await analysis.analyze(document)
+        # results[]와 riskAnalysis의 resultId가 같아야 한다. 다르면 Spring이 422
         result_id = f"res_{ULID()}"
         report = {
             "subject": accepted["subject"],
             "conversationId": body.conversation_id,
-            "results": [
-                {
-                    "resultId": result_id,
-                    "tool": "analyze_risk",  # 공통 Tool 계약 7.3절 저장 이름
-                    # analysis_results.input = 계산 입력 전체 (backend ResultPayload 주석)
-                    "input": {
-                        "documentId": document_id,
-                        "confirmedData": confirmed,
-                    },
-                    "output": report_output,
-                }
-            ],
-            "riskAnalysis": _risk_analysis(result_id, report_output, confirmed),
+            "results": [{"resultId": result_id, **analyzed.result}],
+            "riskAnalysis": {"resultId": result_id, **analyzed.risk_analysis},
             # components(카드)는 보내지 않는다. Spring이 M1에서 저장하지 않는다(RunService 주석)
             # [확인] 설계서 9.4절은 components[]로 보내자고 제안했다.
             #   대화에서 누른 경우 카드를 어디 붙일지는 명세에 없다
         }
         completed = await spring.complete_run(report, accepted["runToken"])
-        await publish_event(key, "done", {"resultId": completed["resultIds"][0]})
+        result_id = completed["resultIds"][0]
     except Exception as exc:
-        # 주소·소유자 등 추출값은 로그에 남기지 않는다(설계서 11.1, NFR-017)
-        logger.exception("등기부 분석 실패 documentId=%s", document_id)
+        # 예외 메시지에 주소·소유자가 섞일 수 있어 종류만 남긴다(설계서 11.1, NFR-017)
+        # Spring이 거절한 이유는 오류 코드로 알 수 있다(토큰 없음 403, 형식 오류 422 등)
+        logger.error(
+            "등기부 분석 실패 documentId=%s error=%s code=%s",
+            document_id,
+            type(exc).__name__,
+            getattr(exc, "code", None),
+        )
+        await _close(valkey, document, store.STATUS_FAILED, store.FAILURE_ANALYSIS)
         await publish_run_error(key, exc)
-    # TODO(#63): 분석이 끝나면(성공·실패 모두) 추출값을 지운다(설계서 2절 B7)
+        return
+    await _close(valkey, document, store.STATUS_ANALYZED)
+    await publish_event(key, "done", {"resultId": result_id})
 
 
-def _risk_analysis(
-    result_id: str, output: dict[str, Any], confirmed: dict[str, Any]
-) -> dict[str, Any]:
-    """이력 목록용 요약(risk_analyses 한 행). 형식은 backend RunCompleteRequest.RiskAnalysisPayload.
+async def _close(
+    valkey: Redis, document: dict[str, Any], status_: str, failure_code: str | None = None
+) -> None:
+    """추출값을 지우고 끝난 상태로 바꾼다. 지우지 못해도 이벤트는 보내야 해서 예외를 막는다.
 
-    보고서 이름과 Spring 이름이 다르다: depositKrw → deposit, counts.* → *Count.
+    못 지운 값은 업로드 1시간 뒤 저장소가 지운다.
     """
-    counts = output["counts"]
-    return {
-        "resultId": result_id,  # results[]의 resultId와 같아야 한다. 다르면 Spring이 422
-        "addressMasked": output["addressMasked"],
-        "deposit": output["depositKrw"],
-        "issuedDate": output["issuedDate"],
-        "overallLevel": output["overallLevel"],  # NO_SIGNAL·CHECK_NEEDED·SIGNAL (backend RiskLevel)
-        "signalCount": counts["signal"],
-        "checkCount": counts["checkNeeded"],
-        "unknownCount": counts["unknown"],
-        "confirmedData": confirmed,
-    }
+    try:
+        await store.close(valkey, document, status_, failure_code)
+    except Exception as exc:
+        logger.error(
+            "추출값 삭제 실패 documentId=%s error=%s", document["documentId"], type(exc).__name__
+        )

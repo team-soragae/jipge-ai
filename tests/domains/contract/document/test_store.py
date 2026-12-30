@@ -145,3 +145,26 @@ def test_local_does_not_require_key(monkeypatch):
     monkeypatch.setattr(crypto, "get_settings", lambda: SimpleNamespace(app_env="local"))
 
     crypto.require_key_in_prod()  # 예외 없음
+
+
+@pytest.mark.anyio
+async def test_update_keeps_change_made_in_between(valkey, upload_input):
+    """읽고 저장하는 사이 다른 요청이 고치면, 다시 읽고 그 위에 고친다."""
+    document_id = store.new_document_id()
+    await store.create(valkey, document_id, "1", upload_input)
+    other = json.loads(crypto.decrypt(next(iter(valkey.data.values()))))
+    other["warnings"] = ["먼저 저장됨"]
+    seen: list[list[str]] = []
+
+    def change(document):
+        if not seen:  # 처음 한 번만 다른 요청이 끼어든다
+            (key,) = valkey.data
+            valkey.data[key] = crypto.encrypt(json.dumps(other))
+        seen.append(document["warnings"])
+        document["status"] = store.STATUS_REVIEW
+
+    await store.update(valkey, document_id, "1", change)
+
+    saved = await store.load(valkey, document_id, "1")
+    assert seen == [[], ["먼저 저장됨"]]
+    assert (saved["status"], saved["warnings"]) == (store.STATUS_REVIEW, ["먼저 저장됨"])

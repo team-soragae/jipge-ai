@@ -6,7 +6,7 @@ app/api/documents.py에 있던 소민 M1 목업을 옮겨 실제 구현으로 �
 - POST   /documents                       업로드 + 추출 시작 → 202 {documentId, runId, expiresAt}
 - GET    /documents/{documentId}          추출값 조회 (본인, 만료 410)
 - PUT    /documents/{documentId}/fields   확인·수정한 값 저장 (본인, 확인 단계에서만)
-- POST   /documents/{documentId}/analyze  "분석 진행" → 202 {runId} (결과는 아직 목업, #63)
+- POST   /documents/{documentId}/analyze  "분석 진행" → 202 {runId} (본인, 확인 단계에서만)
 - DELETE /documents/{documentId}          취소. 추출값 즉시 삭제 → 204
 실행 이벤트는 탭 실행과 같은 GET /runs/{runId}/events로 받는다.
 근거: API 명세 v2.1 등기부등본 절, OCR·위험분석 설계서 2·4·6·11절.
