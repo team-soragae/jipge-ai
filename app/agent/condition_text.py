@@ -5,6 +5,7 @@ LLM을 쓰지 않고 코드가 만든다. 저장한 값과 답변의 숫자가 �
 (상태 설계서 2절 "소득·자산").
 """
 
+from collections.abc import Mapping
 from typing import Any
 
 from app.agent.conditions import choose_changes, choose_unsure, only_new
@@ -20,7 +21,22 @@ VALUE_NAMES = SIGUNGU_NAMES | {
     "SAFETY": "안전",
     "CONVENIENCE": "편의시설",
     "PARK": "공원",
+    "APT": "아파트",
+    "ROW_HOUSE": "연립·다세대",
+    "OFFICETEL": "오피스텔",
+    "DETACHED": "단독·다가구",
+    "UNDER_20": "20㎡ 이하",
+    "A20_40": "20~40㎡",
+    "A40_60": "40~60㎡",
+    "OVER_60": "60㎡ 초과",
 }
+
+START_GUIDE = (
+    "이어서 궁금한 것을 물어보세요.\n"
+    "지역 추천은 직장 위치와 통근 시간이 필요해요. "
+    "예: '강남역까지 40분 안으로 지역 추천해줘'\n"
+    "지원정책은 '청년월세 지원 받을 수 있어?'처럼 물어보세요."
+)
 
 
 def _format_krw(value: int) -> str:
@@ -38,7 +54,7 @@ def _format_names(value: str | list[str]) -> str:
     return "·".join(VALUE_NAMES[code] for code in codes)
 
 
-def describe_condition(path: SlotPath, value: Any) -> str:
+def describe_condition(path: str, value: Any) -> str:
     """조건 하나를 짧은 말로 바꾼다. 예: 월세 50만 원 이하"""
     match path:
         case SlotPath.WORK_ADDRESS:
@@ -51,6 +67,13 @@ def describe_condition(path: SlotPath, value: Any) -> str:
             return f"월세 {_format_krw(value)} 이하"
         case SlotPath.HOUSING_RENTTYPES:
             return f"거래 유형 {_format_names(value)}"
+        # 아래 세 조건은 시작 카드에서만 받는다. 채팅에서는 아직 뽑지 않아 SlotPath에 없다
+        case "budget.maintenanceFeeMaxKrw":
+            return f"관리비 {_format_krw(value)} 이하"
+        case "housing.buildingTypes":
+            return f"주택 유형 {_format_names(value)}"
+        case "housing.areaBands":
+            return f"면적 {_format_names(value)}"
         case SlotPath.PREFERENCES:
             return f"선호 조건 {_format_names(value)}"
         case SlotPath.REGION_SIGUNGUCODES:
@@ -65,10 +88,22 @@ def describe_condition(path: SlotPath, value: Any) -> str:
             return "월 소득"  # 금액은 적지 않는다
         case SlotPath.ASSET_OWNSHOME:
             return "주택 보유 여부"  # 값은 적지 않는다
+        case _:
+            raise ValueError(f"이름이 없는 조건: {path}")
 
 
-def _describe_all(changes: dict[SlotPath, Any]) -> str:
+def _describe_all(changes: Mapping[str, Any]) -> str:
     return ", ".join(describe_condition(path, value) for path, value in changes.items())
+
+
+def describe_start(submitted: dict[str, Any]) -> str:
+    """새 대화 시작 카드를 제출했을 때의 답변. 저장한 조건과 다음에 할 말을 알려 준다.
+
+    카드에는 직장 위치와 통근 시간이 없어 바로 추천할 수 없다. 추천했다고 말하지 않는다.
+    """
+    filled = {path: value for path, value in submitted.items() if value is not None}
+    saved = f"조건을 저장했어요: {_describe_all(filled)}" if filled else "조건 없이 시작할게요."
+    return f"{saved}\n\n{START_GUIDE}"
 
 
 def add_condition_text(answer: str, state: dict[str, Any], text: str, intent: Intent) -> str:

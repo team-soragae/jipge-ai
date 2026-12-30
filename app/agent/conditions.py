@@ -4,6 +4,7 @@ LLM이 뽑은 조건 중 저장할 것을 고르고, 저장된 조건과 합친�
 가정("월급이 오르면?")은 저장하지 않는다. 저장하면 다음 판정이 틀어진다(REQ-020).
 """
 
+from collections.abc import Mapping
 from copy import deepcopy
 from typing import Any
 
@@ -69,13 +70,33 @@ def update_state(state: dict[str, Any], text: str, intent: Intent) -> dict[str, 
     return {**state, "conditions": merge_conditions(state.get("conditions") or {}, changes)}
 
 
+def apply_start_conditions(state: dict[str, Any], submitted: dict[str, Any]) -> dict[str, Any]:
+    """새 대화 시작 카드의 조건을 state에 합친다. submitted는 {경로: 값}이고 null은 "지움"이다.
+
+    원래 없던 조건의 null은 넣지 않는다. 넣으면 조건이 그대로인데 Spring이 버전을 올린다.
+    """
+    conditions = state.get("conditions") or {}
+    changes = {path: value for path, value in submitted.items() if _read(conditions, path) != value}
+    if not changes:
+        return state
+    return {**state, "conditions": merge_conditions(conditions, changes)}
+
+
+def _read(conditions: dict[str, Any], path: str) -> Any | None:
+    """`budget.depositMaxKrw` 같은 경로의 값을 읽는다. 없으면 None."""
+    value: Any = conditions
+    for key in path.split("."):
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
+
+
 def drop_conditions(intent: Intent, paths: list[str]) -> Intent:
     """Tool이 받지 못한 조건을 뺀다. paths는 state 경로다. 나머지 조건은 그대로 저장한다."""
     slots = [slot for slot in intent.slots if f"conditions.{slot.path}" not in paths]
     return intent.model_copy(update={"slots": slots})
 
 
-def merge_conditions(conditions: dict[str, Any], changes: dict[SlotPath, Any]) -> dict[str, Any]:
+def merge_conditions(conditions: dict[str, Any], changes: Mapping[str, Any]) -> dict[str, Any]:
     """저장된 조건에 바뀐 것만 덮어쓴다. 나머지는 그대로 두고, 받은 dict는 고치지 않는다."""
     merged = deepcopy(conditions)
     for path, value in changes.items():

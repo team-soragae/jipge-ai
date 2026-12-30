@@ -6,11 +6,19 @@
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
+from httpx import Response
 
 from app.agent import tool_runner
 from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.api import agent
-from app.api.agent import UNSUPPORTED_TEXT, _run_turn, _split_tokens
+from app.api.agent import (
+    UNSUPPORTED_TEXT,
+    MessageInput,
+    OnboardingInput,
+    _run_turn,
+    _split_tokens,
+)
 from app.domains.housing.workplace import HousingAddressOutOfRangeError
 from app.schemas.tool_result import ToolResult
 from app.tools.mock_results import load_mock_result
@@ -39,6 +47,10 @@ def test_split_tokens_join_back(text: str) -> None:
 # _run_turn: 의도 → 카드 → 문장 → 완료 보고
 # ---------------------------------------------------------------------------
 TURN = {"turnId": "t_1", "turnToken": "turn-token", "stateVersion": 3, "state": {}}
+
+
+async def run_message(turn: dict[str, Any], text: str) -> None:
+    await _run_turn("key", turn, MessageInput(type="message", text=text))
 
 
 def llm_returning(task: TaskName) -> IntentLLM:
@@ -141,7 +153,7 @@ async def test_run_turn_sends_card_for_intent(
     """의도에 맞는 카드를 보내고 done으로 끝난다. 처리할 수 없으면 카드 없이 안내 문장을 보낸다."""
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
 
-    await _run_turn("key", {**TURN, "state": READY_STATE}, text)
+    await run_message({**TURN, "state": READY_STATE}, text)
 
     events = run_turn_calls["events"]
     cards = [data["type"] for event, data in events if event == "card"]
@@ -154,7 +166,7 @@ async def test_run_turn_sends_card_for_intent(
 # 접수 때 받은 턴 토큰을 완료·실패 보고에 돌려준다 (Refs #19)
 @pytest.mark.anyio
 async def test_run_turn_reports_complete_with_turn_token(run_turn_calls) -> None:
-    await _run_turn("key", TURN, "안녕")
+    await run_message(TURN, "안녕")
 
     assert run_turn_calls["complete"] == [("t_1", "turn-token")]
     assert run_turn_calls["fail"] == []
@@ -168,7 +180,7 @@ async def test_run_turn_reports_fail_with_turn_token(run_turn_calls, monkeypatch
 
     monkeypatch.setattr(agent.spring, "complete_turn", broken_complete)
 
-    await _run_turn("key", TURN, "안녕")
+    await run_message(TURN, "안녕")
 
     assert run_turn_calls["fail"] == [("t_1", "turn-token")]
     assert run_turn_calls["events"][-1][0] == "error"
@@ -207,7 +219,7 @@ async def test_run_turn_saves_real_condition(run_turn_calls, monkeypatch) -> Non
         agent, "get_intent_llm", lambda: llm_with_income(TaskName.JUDGE_ELIGIBILITY)
     )
 
-    await _run_turn("key", {**TURN, "state": SAVED_STATE}, "이제 월급이 300이야. 지원돼?")
+    await run_message({**TURN, "state": SAVED_STATE}, "이제 월급이 300이야. 지원돼?")
 
     assert run_turn_calls["state"] == [
         {
@@ -243,7 +255,7 @@ async def test_run_turn_keeps_state_for_hypothetical(
     """가정이면 LLM이 실제 조건으로 뽑아도 state가 그대로다(C3)."""
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_income(task))
 
-    await _run_turn("key", {**TURN, "state": SAVED_STATE}, text)
+    await run_message({**TURN, "state": SAVED_STATE}, text)
 
     assert run_turn_calls["state"] == [SAVED_STATE]
 
@@ -256,7 +268,7 @@ async def test_run_turn_saves_first_condition(run_turn_calls, monkeypatch, state
         agent, "get_intent_llm", lambda: llm_with_income(TaskName.JUDGE_ELIGIBILITY)
     )
 
-    await _run_turn("key", {**TURN, "state": state}, "월급 300인데 지원돼?")
+    await run_message({**TURN, "state": state}, "월급 300인데 지원돼?")
 
     assert run_turn_calls["state"] == [
         {"conditions": {"income": {"householdMonthlyKrw": 3_000_000}}}
@@ -287,7 +299,7 @@ async def test_run_turn_uses_condition_from_this_message(run_turn_calls, monkeyp
     """이번 문장의 조건이 Tool 입력, 저장하는 결과, state에 모두 같게 들어간다."""
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_commute("50"))
 
-    await _run_turn("key", {**TURN, "state": READY_STATE}, "통근 50분으로 다시 추천해줘")
+    await run_message({**TURN, "state": READY_STATE}, "통근 50분으로 다시 추천해줘")
 
     [tool_input] = run_turn_calls["tool_inputs"]
     [[result]] = run_turn_calls["results"]
@@ -303,7 +315,7 @@ async def test_run_turn_asks_when_condition_is_missing(run_turn_calls, monkeypat
     """조건이 부족하면 카드와 결과 없이 묻는다. 이번에 말한 조건은 저장한다."""
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_commute("50"))
 
-    await _run_turn("key", TURN, "통근 50분으로 동네 추천해줘")
+    await run_message(TURN, "통근 50분으로 동네 추천해줘")
 
     assert (run_turn_calls["tool_inputs"], run_turn_calls["results"]) == ([], [[]])
     assert "card" not in [event for event, _ in run_turn_calls["events"]]
@@ -321,7 +333,7 @@ async def test_run_turn_tells_assumed_rent_type(run_turn_calls, housing, told) -
     """거래 유형을 코드가 월세로 정했을 때만 알린다."""
     state = {"conditions": {**READY_STATE["conditions"], "housing": housing}}
 
-    await _run_turn("key", {**TURN, "state": state}, "동네 추천해줘")
+    await run_message({**TURN, "state": state}, "동네 추천해줘")
 
     assert ("월세로 찾았어요" in run_turn_calls["answer"][0]) == told
 
@@ -335,7 +347,7 @@ async def test_run_turn_reports_error_when_tool_fails(run_turn_calls, monkeypatc
 
     monkeypatch.setattr(agent, "run_tool", broken_tool)
 
-    await _run_turn("key", {**TURN, "state": READY_STATE}, "동네 추천해줘")
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천해줘")
 
     assert (run_turn_calls["complete"], run_turn_calls["fail"]) == ([], [("t_1", "turn-token")])
     assert [event for event, _ in run_turn_calls["events"]] == ["error"]
@@ -346,7 +358,7 @@ async def test_run_turn_explains_invalid_condition(run_turn_calls, monkeypatch) 
     """받을 수 없는 값이면 실패가 아니라 안내로 끝난다. 그 값은 저장하지 않는다."""
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_commute("5"))
 
-    await _run_turn("key", {**TURN, "state": READY_STATE}, "통근 5분으로 다시 추천해줘")
+    await run_message({**TURN, "state": READY_STATE}, "통근 5분으로 다시 추천해줘")
 
     assert "10분에서 120분" in run_turn_calls["answer"][0]
     assert "반영했어요" not in run_turn_calls["answer"][0]
@@ -378,7 +390,7 @@ async def test_run_turn_keeps_other_conditions_when_work_is_unknown(
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
     monkeypatch.setattr(agent, "run_tool", out_of_range)
 
-    await _run_turn("key", {**TURN, "state": READY_STATE}, "판교역까지 50분으로 추천해줘")
+    await run_message({**TURN, "state": READY_STATE}, "판교역까지 50분으로 추천해줘")
 
     [answer] = run_turn_calls["answer"]
     assert "통근 50분 이내" in answer and "서울에 있는 직장만" in answer
@@ -386,3 +398,164 @@ async def test_run_turn_keeps_other_conditions_when_work_is_unknown(
     conditions = run_turn_calls["state"][0]["conditions"]
     assert conditions["work"] == {"address": "강남역"}
     assert conditions["commute"] == {"maxMinutes": 50}
+
+
+# ---------------------------------------------------------------------------
+# 새 대화 시작 카드 제출 (Refs #25)
+# ---------------------------------------------------------------------------
+# 화면이 실제로 보내는 모양(jipge-frontend conditions.ts readStartConditions). 비운 칸은 null이다
+START_CARD = {
+    "region": {"sigunguCodes": ["11680"]},
+    "budget": {
+        "depositMaxKrw": 10_000_000,
+        "monthlyRentMaxKrw": 600_000,
+        "maintenanceFeeMaxKrw": None,
+    },
+    "housing": {"rentTypes": ["MONTHLY"], "buildingTypes": ["OFFICETEL"], "areaBands": None},
+}
+EMPTY_CARD = {group: dict.fromkeys(values) for group, values in START_CARD.items()}
+
+
+async def run_start(state: dict[str, Any], conditions: dict[str, Any]) -> None:
+    turn_input = OnboardingInput(
+        type="onboarding", conditions=conditions, expectedStateVersion=TURN["stateVersion"]
+    )
+    await _run_turn("key", {**TURN, "state": state}, turn_input)
+
+
+@pytest.mark.anyio
+async def test_start_card_saves_conditions_without_llm_or_tool(run_turn_calls, monkeypatch) -> None:
+    """카드 조건을 저장하고 알려 준다. LLM과 Tool은 부르지 않는다."""
+
+    def must_not_call() -> None:
+        raise AssertionError("카드 제출에는 LLM을 쓰지 않는다")
+
+    monkeypatch.setattr(agent, "get_intent_llm", must_not_call)
+
+    await run_start({}, START_CARD)
+
+    assert run_turn_calls["state"] == [
+        {
+            "conditions": {
+                "region": {"sigunguCodes": ["11680"]},
+                "budget": {"depositMaxKrw": 10_000_000, "monthlyRentMaxKrw": 600_000},
+                "housing": {"rentTypes": ["MONTHLY"], "buildingTypes": ["OFFICETEL"]},
+            }
+        }
+    ]
+    [answer] = run_turn_calls["answer"]
+    assert answer.startswith(
+        "조건을 저장했어요: 희망 지역 강남구, 보증금 1,000만 원 이하, 월세 60만 원 이하, "
+        "거래 유형 월세, 주택 유형 오피스텔\n\n"
+    )
+    assert (run_turn_calls["tool_inputs"], run_turn_calls["results"]) == ([], [[]])
+    assert {event for event, _ in run_turn_calls["events"]} == {"token", "done"}
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+async def test_start_card_keeps_profile_and_clears_emptied_value(run_turn_calls) -> None:
+    """프로필에서 온 다른 조건은 그대로 두고, 카드에서 지운 값만 지운다."""
+    state = {
+        "conditions": {
+            "budget": {"depositMaxKrw": 20_000_000, "maintenanceFeeMaxKrw": 70_000},
+            "income": {"householdMonthlyKrw": 2_000_000},
+        },
+        "shownResults": [],
+    }
+
+    await run_start(state, START_CARD)
+
+    [saved] = run_turn_calls["state"]
+    assert saved["conditions"]["budget"] == {
+        "depositMaxKrw": 10_000_000,
+        "monthlyRentMaxKrw": 600_000,
+        "maintenanceFeeMaxKrw": None,
+    }
+    assert saved["conditions"]["income"] == {"householdMonthlyKrw": 2_000_000}
+    assert saved["shownResults"] == []
+
+
+@pytest.mark.anyio
+async def test_empty_start_card_keeps_state(run_turn_calls) -> None:
+    """빈 카드를 내면 state가 그대로다. null만 더해 버전이 오르지 않게 한다."""
+    await run_start({"conditions": {}}, EMPTY_CARD)
+
+    assert run_turn_calls["state"] == [{"conditions": {}}]
+    assert run_turn_calls["answer"][0].startswith("조건 없이 시작할게요.")
+
+
+@pytest.mark.anyio
+async def test_start_card_conditions_are_used_by_next_message(run_turn_calls, monkeypatch) -> None:
+    """카드에서 저장한 조건이 다음 질문의 추천 입력에 들어간다(REQ-011)."""
+    await run_start({"conditions": {"work": {"address": "강남역"}}}, START_CARD)
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_commute("40"))
+
+    await run_message({**TURN, "state": run_turn_calls["state"][0]}, "40분 안으로 추천해줘")
+
+    [tool_input] = run_turn_calls["tool_inputs"]
+    assert tool_input["max_deposit_krw"] == 10_000_000
+    assert tool_input["rent_types"] == ["MONTHLY"]
+    assert tool_input["building_types"] == ["OFFICETEL"]
+
+
+@pytest.fixture
+def accepted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """턴 접수 API를 부를 수 있게 하고, Spring에 보낸 input을 모은다."""
+    inputs: list[dict[str, Any]] = []
+
+    async def fake_accept(conversation_id: str, message_id: str, input_: dict, jwt: str | None):
+        inputs.append(input_)
+        return TURN
+
+    async def nothing(*args: Any) -> None:
+        return None
+
+    class FakeValkey:
+        expire = staticmethod(nothing)
+
+    monkeypatch.setattr(agent.spring, "accept_turn", fake_accept)
+    monkeypatch.setattr(agent, "publish_event", nothing)
+    monkeypatch.setattr(agent, "get_valkey", FakeValkey)
+    monkeypatch.setattr(agent, "_run_turn", nothing)
+    return inputs
+
+
+def post_turn(client: TestClient, turn_input: dict[str, Any]) -> Response:
+    return client.post(
+        "/ai/v1/conversations/c_1/turns", json={"clientMessageId": "m_1", "input": turn_input}
+    )
+
+
+@pytest.mark.parametrize(
+    "turn_input",
+    [
+        {"type": "message", "text": "안녕"},
+        {"type": "onboarding", "conditions": START_CARD, "expectedStateVersion": 0},
+    ],
+    ids=["질문", "시작-카드"],
+)
+def test_create_turn_passes_input_to_spring(client, accepted, turn_input) -> None:
+    """화면이 보낸 input을 그대로 Spring에 넘긴다."""
+    assert post_turn(client, turn_input).status_code == 202
+    assert accepted == [turn_input]
+
+
+@pytest.mark.parametrize(
+    "conditions",
+    [
+        {"budget": {"depositMaxKrw": -1}},
+        {"budget": {"depositMaxKrw": "1000"}},
+        {"region": {"sigunguCodes": ["41135"]}},
+        {"housing": {"rentTypes": []}},
+        {"housing": {"areaBands": ["BIG"]}},
+        {"income": {"householdMonthlyKrw": 3_000_000}},
+    ],
+    ids=["음수", "글자", "서울-밖", "빈-목록", "없는-값", "카드에-없는-소득"],
+)
+def test_create_turn_rejects_invalid_start_card(client, accepted, conditions) -> None:
+    """잘못된 카드는 Spring에 접수하기 전에 422로 막는다. 질문 횟수도 줄지 않는다."""
+    turn_input = {"type": "onboarding", "conditions": conditions, "expectedStateVersion": 0}
+
+    assert post_turn(client, turn_input).status_code == 422
+    assert accepted == []
