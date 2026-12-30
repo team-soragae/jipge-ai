@@ -144,6 +144,12 @@ def _relax_fallback(suggestion: dict[str, Any]) -> str | None:
     return f"{condition} {count}곳"
 
 
+def describe_relax(relax: list[dict[str, Any]]) -> str | None:
+    """조건 완화 제안을 한 줄로 적는다. 적을 제안이 없으면 None. 답변 문장에도 쓴다."""
+    phrases = [text for text in map(_relax_fallback, relax) if text]
+    return f"바꿔 볼 조건: {' / '.join(phrases)}" if phrases else None
+
+
 def _region_card_fallback(regions: list[dict[str, Any]], relax: list[dict[str, Any]]) -> str:
     """7절 fallbackText 템플릿. 사용자 주소와 예산 원값은 넣지 않는다(공통 계약 7.1)."""
     if regions:
@@ -152,9 +158,9 @@ def _region_card_fallback(regions: list[dict[str, Any]], relax: list[dict[str, A
             for i, region in enumerate(regions[:MAX_FALLBACK_REGIONS], start=1)
         )
         return f"추천 동네 {len(regions)}곳: {items}"
-    phrases = [text for text in map(_relax_fallback, relax) if text]
-    if phrases:
-        return f"조건에 맞는 동네가 없어요. 바꿔 볼 조건: {' / '.join(phrases)}"
+    suggestions = describe_relax(relax)
+    if suggestions:
+        return f"조건에 맞는 동네가 없어요. {suggestions}"
     return "조건에 맞는 동네를 찾지 못했어요. 예산이나 통근 조건을 바꿔 다시 찾아 주세요."
 
 

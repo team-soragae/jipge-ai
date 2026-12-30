@@ -310,6 +310,92 @@ async def test_run_turn_uses_condition_from_this_message(run_turn_calls, monkeyp
     assert run_turn_calls["state"][0]["conditions"]["commute"] == {"maxMinutes": 50}
 
 
+# ---------------------------------------------------------------------------
+# 추천 뒤에 조건만 말하기 (Refs #29)
+# ---------------------------------------------------------------------------
+AFTER_REGION = [{"role": "ASSISTANT", "components": [{"type": REGION_CARD}]}]
+
+
+def llm_without_task(minutes: str) -> IntentLLM:
+    """통근 시간은 뽑았지만 작업은 못 정한 가짜 LLM을 만든다."""
+
+    async def llm(text: str) -> Intent:
+        intent = await llm_with_commute(minutes)(text)
+        return intent.model_copy(update={"task": None})
+
+    return llm
+
+
+@pytest.mark.anyio
+async def test_condition_only_message_reruns_recommendation(run_turn_calls, monkeypatch) -> None:
+    """추천 뒤에 조건만 말하면 나머지 조건은 두고 다시 추천하고, 바뀐 조건을 저장한다."""
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_without_task("20"))
+
+    turn = {**TURN, "state": READY_STATE, "recentMessages": AFTER_REGION}
+    await run_message(turn, "통근은 20분!")
+
+    [tool_input] = run_turn_calls["tool_inputs"]
+    assert (tool_input["work_address"], tool_input["max_commute_minutes"]) == ("강남역", 20)
+    assert run_turn_calls["state"][0]["conditions"]["commute"] == {"maxMinutes": 20}
+    assert run_turn_calls["answer"][0].startswith("조건을 반영했어요: 통근 20분 이내")
+
+
+@pytest.mark.anyio
+async def test_condition_only_message_without_region_card(run_turn_calls, monkeypatch) -> None:
+    """앞에 추천이 없으면 무엇을 원하는지 모른다. 추천도 저장도 하지 않는다."""
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_without_task("20"))
+
+    await run_message({**TURN, "state": READY_STATE, "recentMessages": []}, "통근은 20분!")
+
+    assert run_turn_calls["tool_inputs"] == []
+    assert run_turn_calls["state"] == [READY_STATE]
+    assert run_turn_calls["answer"] == [UNSUPPORTED_TEXT]
+
+
+@pytest.mark.anyio
+async def test_supposed_change_asks_instead_of_old_result(run_turn_calls, monkeypatch) -> None:
+    """ "바꾸면?"은 예전 조건으로 추천하지 않고 묻는다. state는 그대로다(C3)."""
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_commute("20"))
+
+    turn = {**TURN, "state": READY_STATE, "recentMessages": AFTER_REGION}
+    await run_message(turn, "통근 20분으로 바꾸면?")
+
+    assert run_turn_calls["tool_inputs"] == []
+    assert run_turn_calls["state"] == [READY_STATE]
+    assert "통근 20분 이내 조건으로 지역 추천해줘" in run_turn_calls["answer"][0]
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "rent_types, told",
+    [(["JEONSE"], True), (["MONTHLY"], False), (["JEONSE", "MONTHLY"], False)],
+)
+async def test_rent_limit_while_searching_jeonse(
+    run_turn_calls, monkeypatch, rent_types, told
+) -> None:
+    """전세로 찾는 중에 월세 상한만 말하면, 추천에 쓰지 않았다고 알린다. 거래 유형은 그대로다."""
+    rent = SlotItem(
+        scope=Scope.CONDITIONS,
+        path=SlotPath.BUDGET_MONTHLYRENTMAXKRW,
+        value="60",
+        unit=Unit.MANWON,
+        period=Period.NONE,
+    )
+
+    async def llm(text: str) -> Intent:
+        return Intent(task=None, slots=[rent])
+
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+    conditions = {**READY_STATE["conditions"], "housing": {"rentTypes": rent_types}}
+    turn = {**TURN, "state": {"conditions": conditions}, "recentMessages": AFTER_REGION}
+    await run_message(turn, "월세는 60만원!")
+
+    assert run_turn_calls["tool_inputs"][0]["rent_types"] == rent_types
+    assert run_turn_calls["state"][0]["conditions"]["housing"] == {"rentTypes": rent_types}
+    assert ("지금은 전세로 찾고 있어요" in run_turn_calls["answer"][0]) == told
+
+
 @pytest.mark.anyio
 async def test_run_turn_asks_when_condition_is_missing(run_turn_calls, monkeypatch) -> None:
     """조건이 부족하면 카드와 결과 없이 묻는다. 이번에 말한 조건은 저장한다."""

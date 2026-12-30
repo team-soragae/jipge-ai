@@ -1,12 +1,13 @@
 """Tool 결과에 맞는 답변 문구. (Part: 에이전트 / 담당: 소민)
 
 LLM을 쓰지 않고 코드가 고른다. 결과가 없거나 실패했으면 그대로 말한다(치명 오류 C5).
-조건만 짧게 답하면 아직 이어서 추천하지 못한다. 그래서 추천 요청과 함께 다시 말하도록 안내한다.
+추천 카드가 나오기 전에는 조건만 짧게 답하면 이어서 추천하지 못한다(follow_up.py).
+그래서 부족한 조건을 물을 때는 추천 요청과 함께 다시 말하도록 안내한다.
 """
 
 from typing import Any
 
-from app.agent.cards import FIELD_LABELS
+from app.agent.cards import FIELD_LABELS, describe_relax
 from app.core.exceptions import JipgeError
 
 # 지역추천 조건을 물을 때 쓰는 이름
@@ -21,7 +22,7 @@ HOUSING_NAMES = {
 RANGE_TEXTS = {"conditions.commute.maxMinutes": "최대 통근 시간은 10분에서 120분 사이여야 해요."}
 RETRY_REGION = "넣어서 '지역 추천해줘'라고 다시 말씀해 주세요."
 
-# (Tool 이름, 결과 상태)별 문장. 수치는 카드에만 둔다(NFR-014)
+# (Tool 이름, 결과 상태)별 문장. 수치는 적지 않는다. 완화 제안만 Tool 결과 그대로 적는다(NFR-014)
 RESULT_TEXTS = {
     (
         "housing_recommend_regions",
@@ -42,8 +43,10 @@ def describe_result(tool_name: str, result: dict[str, Any]) -> str:
     """Tool을 부른 결과에 맞는 문장을 고른다."""
     status = result["status"]
     if (tool_name, status) == ("housing_recommend_regions", "NO_RESULT"):
-        if result["data"]["relax_suggestions"]:
-            answer = "조건에 맞는 동네가 없어요. 카드에서 바꿔 볼 조건을 확인해 보세요."
+        # 카드는 "아래 답변의 제안을 참고해 주세요"라고만 적는다. 제안은 답변에 있어야 보인다
+        suggestions = describe_relax(result["data"]["relax_suggestions"])
+        if suggestions:
+            answer = f"조건에 맞는 동네가 없어요. {suggestions}"
         else:
             answer = "조건에 맞는 동네가 없어요. 예산이나 통근 조건을 바꿔 다시 말씀해 주세요."
     else:
