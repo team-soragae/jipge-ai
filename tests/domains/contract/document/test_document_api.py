@@ -11,6 +11,9 @@ import pytest
 
 from app.domains.contract.config import ContractSettings
 from app.domains.contract.document import crypto, service, store
+from app.domains.contract.document.extract import extract_fields
+from app.domains.contract.document.registry_parser import Extraction
+from tests.domains.contract.document.fake_registry import MORTGAGE_ROW, build_registry
 
 PDF = b"%PDF-1.7\nsynthetic registry"
 FORM = {"address": "서울 마포구 월드컵로 999", "deposit": "300000000"}
@@ -129,18 +132,20 @@ def test_upload_requires_address_code(member, events, codes):
 def test_extracted_values_are_trimmed_before_saving(member, events, monkeypatch, valkey):
     """추출 결과의 판독 원문 등은 저장하지 않는다."""
 
-    async def chatty_extract(content: bytes, file_type: str) -> list[dict[str, Any]]:
-        return [
+    async def chatty_extract(content: bytes, file_type: str) -> Extraction:
+        fields = [
             {"key": "address", "value": "합성 주소", "source": "OCR", "status": "EXTRACTED"},
             {"key": "ocrText", "value": "판독 원문 전체", "source": "OCR", "status": "EXTRACTED"},
         ]
+        return Extraction(fields=fields, warnings=["확인해 주세요."])
 
     monkeypatch.setattr(service, "extract_fields", chatty_extract)
 
     document_id = _uploaded(member)
 
-    fields = member.get(f"/ai/v1/documents/{document_id}").json()["fields"]
-    assert [f["key"] for f in fields] == ["address"]
+    document = member.get(f"/ai/v1/documents/{document_id}").json()
+    assert [f["key"] for f in document["fields"]] == ["address"]
+    assert document["warnings"] == ["확인해 주세요."]
 
 
 def test_upload_without_key_is_503(member, events, monkeypatch, valkey):
@@ -156,7 +161,7 @@ def test_upload_without_key_is_503(member, events, monkeypatch, valkey):
 
 
 def test_extraction_failure_is_failed(member, events, monkeypatch):
-    async def broken_extract(content: bytes, file_type: str) -> list[dict[str, Any]]:
+    async def broken_extract(content: bytes, file_type: str) -> Extraction:
         raise RuntimeError("판독 실패")
 
     monkeypatch.setattr(service, "extract_fields", broken_extract)
@@ -167,6 +172,27 @@ def test_extraction_failure_is_failed(member, events, monkeypatch):
     assert document["status"] == "FAILED"
     assert document["failureCode"] == "OCR_FAILED"
     assert document["fields"] == []
+
+
+@pytest.mark.parametrize(
+    ("content", "status", "failure_code"),
+    [
+        (build_registry(eulgu=[MORTGAGE_ROW], summary=False), "REVIEW", None),
+        (build_registry(title="건축물대장"), "FAILED", "NOT_REGISTRY_DOCUMENT"),
+        (PDF, "FAILED", "OCR_FAILED"),  # 깨진 PDF
+        (b"\xff\xd8\xff synthetic", "FAILED", "OCR_FAILED"),  # 사진. OCR이 아직 없다
+    ],
+)
+def test_real_extraction_result(member, events, monkeypatch, content, status, failure_code):
+    monkeypatch.setattr(service, "extract_fields", extract_fields)
+
+    response = _upload(member, content)
+
+    document = member.get(f"/ai/v1/documents/{response.json()['documentId']}").json()
+    assert (document["status"], document["failureCode"]) == (status, failure_code)
+    assert events[-1] == ("done", {})
+    if status == "REVIEW":
+        assert document["missingRequired"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -228,12 +254,13 @@ def test_analyze_requires_login(client, events):
 def test_cancel_during_extraction_keeps_cancelled(member, events, monkeypatch, valkey):
     """추출(OCR) 도중 취소하면, 늦게 끝난 추출이 추출값을 다시 저장하지 않는다."""
 
-    async def slow_extract(content: bytes, file_type: str) -> list[dict[str, Any]]:
+    async def slow_extract(content: bytes, file_type: str) -> Extraction:
         # 추출하는 사이 사용자가 취소했다고 친다
         (key,) = valkey.data
         document = json.loads(crypto.decrypt(valkey.data[key]))
         await store.close(valkey, document, store.STATUS_CANCELLED)
-        return [{"key": "address", "value": "합성 주소", "source": "OCR", "status": "EXTRACTED"}]
+        field = {"key": "address", "value": "합성 주소", "source": "OCR", "status": "EXTRACTED"}
+        return Extraction(fields=[field])
 
     monkeypatch.setattr(service, "extract_fields", slow_extract)
 
