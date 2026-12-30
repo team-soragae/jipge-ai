@@ -141,7 +141,7 @@ class RelaxSuggestion:
 
     예: RelaxSuggestion("conditions.commute.maxMinutes", 50, 3) → "최대 통근 50분이면 3곳"
     value는 state 형식 그대로다. 목록은 추가한 뒤의 전체 목록, 금액은 원.
-    제안 버튼이 이 값을 conditions.update로 그대로 보낸다.
+    제안 버튼은 path·value로 conditions.update payload를 만들어 보낸다(Agent 인터페이스 명세 3.2).
     """
 
     path: str  # 바꿀 state 경로
