@@ -297,9 +297,8 @@ async def _run_analyze(
             "conversationId": body.conversation_id,
             "results": [{"resultId": result_id, **analyzed.result}],
             "riskAnalysis": {"resultId": result_id, **analyzed.risk_analysis},
-            # components(카드)는 보내지 않는다. Spring이 M1에서 저장하지 않는다(RunService 주석)
-            # [확인] 설계서 9.4절은 components[]로 보내자고 제안했다.
-            #   대화에서 누른 경우 카드를 어디 붙일지는 명세에 없다
+            # 결과 카드(components)는 다음 PR에서 보낸다. 그때 화면이 준 inputComponentId도
+            # 함께 넘겨, 입력 카드가 딸린 메시지에 결과 카드를 붙인다(설계서 9.4절)
         }
         completed = await spring.complete_run(report, accepted["runToken"])
         result_id = completed["resultIds"][0]
