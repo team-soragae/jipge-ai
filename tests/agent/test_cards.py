@@ -4,12 +4,14 @@
 카드 수치는 원본 ToolResult와 같아야 한다(NFR-014). 레포 간 JSON은 camelCase다.
 """
 
+import re
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
 
-from app.agent.cards import _krw_label, build_policy_card, build_region_card
+from app.agent.cards import FIELD_LABELS, _krw_label, build_policy_card, build_region_card
 from app.tools.mock_results import load_mock_result
 
 
@@ -246,3 +248,27 @@ def test_relax_fallback_lists_building_types_when_not_all() -> None:
     assert card["fallbackText"] == (
         "조건에 맞는 동네가 없어요. 바꿔 볼 조건: 주택 유형을 아파트·오피스텔로 넓히면 2곳"
     )
+
+
+def test_policy_card_asks_same_condition_once() -> None:
+    """정책마다 이유가 달라 같은 경로가 두 번 와도 카드에는 한 번만 나온다."""
+    result = load_mock_result("policy_judge_eligibility")
+    path = "conditions.person.birthDate"
+    result["missing_fields"] = [
+        {"path": path, "reason_code": "A", "required_by": ["MOLIT_YOUTH_MONTHLY_RENT"]},
+        {"path": path, "reason_code": "B", "required_by": ["SEOUL_YOUTH_MONTHLY_RENT"]},
+    ]
+    assert build_policy_card(result)["props"]["missingFields"] == [
+        {
+            "path": path,
+            "label": "생년월일",
+            "requiredBy": ["MOLIT_YOUTH_MONTHLY_RENT", "SEOUL_YOUTH_MONTHLY_RENT"],
+        }
+    ]
+
+
+def test_every_policy_condition_has_korean_label() -> None:
+    """명세 4절에 경로가 늘면 실패한다. 이름이 없으면 카드에 영어 경로가 나온다."""
+    spec = Path(__file__).parents[2] / "docs/tools/policy_judge_eligibility.md"
+    paths = set(re.findall(r"\| `(conditions\.\w+\.\w+)` \|", spec.read_text("utf-8")))
+    assert paths == set(FIELD_LABELS)

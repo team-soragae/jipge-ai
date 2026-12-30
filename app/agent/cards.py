@@ -194,9 +194,38 @@ POLICY_STATUS_LABELS = {
     "NOT_SUPPORTED": "판정 미지원",
 }
 
-# 입력 카드·fallbackText에 쓰는 state 경로의 한국어 이름.
-# TODO: M1 목업에 나오는 경로만 있다. 전체 목록은 용현 명세(4절 입력 표)와 맞춘다
+# 입력 카드·fallbackText에 쓰는 state 경로의 한국어 이름. 명세 4절 입력 표의 경로를 모두 적는다
 FIELD_LABELS = {
+    "conditions.person.birthDate": "생년월일",
+    "conditions.person.livesWithParents": "부모님과 함께 사는지",
+    "conditions.person.maritalStatus": "혼인 상태",
+    "conditions.person.hasChildren": "자녀가 있는지",
+    "conditions.person.spouseBirthDate": "배우자 생년월일",
+    "conditions.person.militaryServiceMonths": "군 복무 기간",
+    "conditions.household.size": "가구원 수(부모 제외)",
+    "conditions.income.householdMonthlyKrw": "월 소득(세전)",
+    "conditions.income.healthInsuranceDependent": "건강보험 피부양자인지",
+    "conditions.income.insuredHouseholdSize": "건강보험 기준 가구원 수",
+    "conditions.income.insuredHouseholdMonthlyKrw": "건강보험 기준 월 소득",
+    "conditions.asset.generalKrw": "재산(보증금 포함, 자동차 제외)",
+    "conditions.asset.carValueKrw": "자동차 가액",
+    "conditions.asset.depositLoanKrw": "보증금 대출 잔액",
+    "conditions.asset.ownsHome": "주택을 가지고 있는지",
+    "conditions.asset.ownsResidentialOfficetel": "주거용 오피스텔을 가지고 있는지",
+    "conditions.lease.sigunguCode": "지금 사는 구",
+    "conditions.lease.tenureType": "지금 집이 전세인지 월세인지",
+    "conditions.lease.isPublicRental": "공공임대에 사는지",
+    "conditions.lease.depositKrw": "지금 집 보증금",
+    "conditions.lease.monthlyRentKrw": "지금 집 월세(관리비 제외)",
+    "conditions.lease.maintenanceFeeKrw": "지금 집 관리비",
+    "conditions.lease.coTenantCount": "공동임차인 수",
+    "conditions.lease.landlordRelation": "집주인과의 관계",
+    "conditions.lease.contractHolder": "계약서의 임차인",
+    "conditions.benefit.basicLivelihoodRecipient": "기초생활수급자인지",
+    "conditions.benefit.housingBenefitRentKrw": "주거급여 월세 지원액",
+    "conditions.benefit.seoulHousingVoucherKrw": "서울형 주택바우처 금액",
+    "conditions.benefit.currentPrograms": "지금 받는 월세 지원",
+    "conditions.benefit.pastPrograms": "예전에 받은 월세 지원",
     "conditions.originHousehold.size": "부모 포함 가구원 수",
     "conditions.originHousehold.monthlyIncomeKrw": "부모 포함 가구 월소득",
     "conditions.originHousehold.totalAssetsKrw": "부모 포함 가구 재산",
@@ -273,10 +302,19 @@ def _policy_fallback(policy: dict[str, Any], missing_fields: list[dict[str, Any]
     return text
 
 
+def _merge_missing_fields(missing_fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """같은 조건은 한 번만 묻는다. Tool은 정책마다 이유가 다르면 같은 경로를 두 번 준다."""
+    merged: dict[str, list[str]] = {}
+    for field in missing_fields:
+        owners = merged.setdefault(field["path"], [])
+        owners.extend(policy for policy in field["required_by"] if policy not in owners)
+    return [{"path": path, "required_by": owners} for path, owners in merged.items()]
+
+
 def build_policy_card(result: dict[str, Any]) -> dict[str, Any]:
     """policy_judge_eligibility ToolResult로 PolicyResultCard를 만든다."""
     data = result["data"]
-    missing_fields = result["missing_fields"]
+    missing_fields = _merge_missing_fields(result["missing_fields"])
     props = {
         "policies": [
             _policy_props(policy, data["cost_comparisons"]) for policy in data["policies"]

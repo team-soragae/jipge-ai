@@ -69,6 +69,12 @@ def update_state(state: dict[str, Any], text: str, intent: Intent) -> dict[str, 
     return {**state, "conditions": merge_conditions(state.get("conditions") or {}, changes)}
 
 
+def drop_conditions(intent: Intent, paths: list[str]) -> Intent:
+    """Tool이 받지 못한 조건을 뺀다. paths는 state 경로다. 나머지 조건은 그대로 저장한다."""
+    slots = [slot for slot in intent.slots if f"conditions.{slot.path}" not in paths]
+    return intent.model_copy(update={"slots": slots})
+
+
 def merge_conditions(conditions: dict[str, Any], changes: dict[SlotPath, Any]) -> dict[str, Any]:
     """저장된 조건에 바뀐 것만 덮어쓴다. 나머지는 그대로 두고, 받은 dict는 고치지 않는다."""
     merged = deepcopy(conditions)

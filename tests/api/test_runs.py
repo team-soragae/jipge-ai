@@ -4,18 +4,60 @@ from typing import Any
 
 import pytest
 
+from app.agent import tool_runner
 from app.api import runs
 from app.clients import spring
+from app.domains.housing.service import HousingDataUnavailableError
+from app.domains.housing.workplace import HousingAddressOutOfRangeError
+from app.schemas.tool_result import ToolResult
+from app.tools.mock_results import load_mock_result
+from app.tools.registry import get_tool
 
 URL = "/ai/v1/tools/recommend_regions/runs"
-BODY = {"clientRunId": "r_1", "input": {}}
+# 화면(jipge-frontend RegionPage, PolicyPage)이 보내는 모양과 같다
+REGION_INPUT = {
+    "workAddress": "강남역",
+    "maxCommuteMinutes": 40,
+    "maxDepositKrw": 10_000_000,
+    "maxMonthlyRentKrw": 600_000,
+    "rentTypes": ["JEONSE", "MONTHLY"],
+    "buildingTypes": ["OFFICETEL"],
+    "areaBands": ["A20_40"],
+    "priorities": ["COMMUTE", "COST", "PARK", "SAFETY"],
+}
+POLICY_INPUT = {
+    "person": {"birthDate": "1998-05-01", "livesWithParents": False, "maritalStatus": None},
+    "income": {"householdMonthlyKrw": 1_234_567},
+    "asset": {"generalKrw": 7_654_321, "carValueKrw": None, "ownsHome": False},
+    "lease": {"depositKrw": 5_000_000, "monthlyRentKrw": 480_000},
+}
+BODY = {"clientRunId": "r_1", "input": REGION_INPUT}
 SUBJECT = {"type": "MEMBER", "id": "1"}
 
 
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     """실행 이벤트와 Spring 호출을 모은다."""
-    calls: dict[str, list[Any]] = {"events": [], "accept": [], "complete": []}
+    calls: dict[str, list[Any]] = {
+        "events": [],
+        "accept": [],
+        "complete": [],
+        "reports": [],
+        "errors": [],
+    }
+    calls["tool_inputs"] = []
+
+    class FakeHousingTool:  # 지역추천은 DB가 필요해 가짜로 바꾼다
+        args_schema = get_tool("housing_recommend_regions").args_schema
+
+        async def ainvoke(self, tool_input: dict[str, Any]) -> ToolResult[Any]:
+            calls["tool_inputs"].append(tool_input)
+            return ToolResult[Any](**load_mock_result("housing_recommend_regions"))
+
+    def fake_get_tool(name: str) -> Any:
+        return FakeHousingTool() if name == "housing_recommend_regions" else get_tool(name)
+
+    monkeypatch.setattr(tool_runner, "get_tool", fake_get_tool)
 
     async def fake_subject(token: str | None) -> dict[str, str]:
         return SUBJECT
@@ -26,6 +68,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     async def fake_complete(report: dict[str, Any], run_token: str | None = None) -> dict:
         calls["complete"].append((report["subject"], run_token))
+        calls["reports"].append(report)
         return {"resultIds": [report["results"][0]["resultId"]]}
 
     async def fake_start_run(message: str) -> tuple[str, str]:
@@ -34,6 +77,8 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     async def fake_publish(key: str, event: str, data: dict[str, Any]) -> None:
         calls["events"].append(event)
+        if event == "error":
+            calls["errors"].append(data)
 
     monkeypatch.setattr(runs, "subject_from_jwt", fake_subject)
     monkeypatch.setattr(runs.spring, "accept_run", fake_accept)
@@ -71,4 +116,77 @@ def test_run_is_not_started_when_spring_rejects(client, calls, monkeypatch) -> N
     assert response.status_code == 403
     assert response.json()["code"] == "TERMS_REQUIRED"
     assert calls["events"] == []
+    assert calls["complete"] == []
+
+
+# ---------------------------------------------------------------------------
+# 화면이 보낸 값으로 Tool 실행 (Refs #26)
+# ---------------------------------------------------------------------------
+def test_region_run_uses_form_values(client, calls) -> None:
+    _login(client)
+
+    client.post(URL, json=BODY)
+
+    [tool_input] = calls["tool_inputs"]
+    [result] = calls["reports"][0]["results"]
+    assert (tool_input["work_address"], tool_input["max_deposit_krw"]) == ("강남역", 10_000_000)
+    assert tool_input["rent_types"] == ["JEONSE", "MONTHLY"]
+    assert tool_input["priorities"] == ["COMMUTE", "COST", "PARK"]  # Tool은 3개까지 받는다
+    assert result["input"]["area_bands"] == ["A20_40"]
+
+
+def test_policy_run_does_not_save_income(client, calls) -> None:
+    """실제 정책 Tool을 돌린다. 저장하는 입력과 결과에 소득·자산 금액이 없다."""
+    _login(client)
+
+    client.post(
+        URL.replace("recommend_regions", "judge_eligibility"), json={**BODY, "input": POLICY_INPUT}
+    )
+
+    assert calls["events"] == ["status", "done"]
+    [result] = calls["reports"][0]["results"]
+    assert result["output"]["status"] == "NEED_MORE_INFO"
+    assert result["input"]["lease"]["monthly_rent_krw"] == 480_000
+    assert "1234567" not in str(result) and "7654321" not in str(result)
+
+
+@pytest.mark.parametrize(
+    "changes, expected",
+    [
+        ({"workAddress": None}, "직장 위치"),
+        ({"maxCommuteMinutes": 5}, "10분에서 120분"),
+    ],
+    ids=["빠진-값", "범위-밖"],
+)
+def test_run_tells_what_to_fix(client, calls, changes, expected) -> None:
+    """입력을 고치면 되는 오류는 무엇을 고칠지 알리고, 결과를 저장하지 않는다."""
+    _login(client)
+
+    client.post(URL, json={**BODY, "input": {**REGION_INPUT, **changes}})
+
+    [error] = calls["errors"]
+    assert (error["code"], error["retryable"]) == ("VALIDATION_FAILED", False)
+    assert expected in error["detail"] and "말씀해" not in error["detail"]
+    assert (calls["events"], calls["complete"]) == (["status", "error"], [])
+
+
+@pytest.mark.parametrize(
+    "raised, code, retryable",
+    [
+        (HousingAddressOutOfRangeError(), "HOUSING_ADDRESS_OUT_OF_RANGE", False),
+        (HousingDataUnavailableError(), "UPSTREAM_UNAVAILABLE", True),
+        (RuntimeError("Tool 장애"), "AI_FAILED", True),
+    ],
+)
+def test_run_error_code(client, calls, monkeypatch, raised, code, retryable) -> None:
+    async def broken(*args: Any) -> None:
+        raise raised
+
+    monkeypatch.setattr(runs, "run_tool", broken)
+    _login(client)
+
+    client.post(URL, json=BODY)
+
+    [error] = calls["errors"]
+    assert (error["code"], error["retryable"]) == (code, retryable)
     assert calls["complete"] == []
