@@ -162,7 +162,7 @@ def build_region_card(result: dict[str, Any]) -> dict[str, Any]:
     """housing_recommend_regions ToolResult로 RegionRecommendationCard를 만든다.
 
     결과가 없으면 regions가 빈 목록이고, 조건 완화 제안을 relaxSuggestions에 넣는다.
-    제안 버튼은 path·value를 conditions.update로 그대로 보낸다(Agent 인터페이스 명세).
+    제안 버튼은 path·value로 conditions.update payload를 만들어 보낸다(Agent 인터페이스 명세 3.2).
     """
     data = result["data"]
     regions = data["regions"]
