@@ -65,6 +65,10 @@ SUMMARY_TEMPLATES = {
         '위험 신호를 찾지 못했어요. 아래 "등기부만으로 확인할 수 없는 항목"은 따로 확인해 주세요.'
     ),
 }
+# 등기부를 다 읽지 못했을 때. "위험 신호는 없지만"이라고 말할 수 없다
+SUMMARY_REGISTRY_UNREAD = (
+    "등기부에서 읽지 못한 항목이 있어 위험 신호가 없다고 볼 수 없어요. 등기부 원본을 확인해 주세요."
+)
 SUMMARY_UNKNOWN_SUFFIX = " 확인하지 못한 항목이 {unknown}건 있어요."  # 확인 불가가 있으면 붙인다
 
 # 고지 (설계서 9.5절)
@@ -100,7 +104,10 @@ def summary_text(summary: RiskSummary) -> str:
         "check_needed": counts.check_needed,
         "unknown": counts.unknown,
     }
-    text = SUMMARY_TEMPLATES[summary.overall_level].format(**numbers)
+    if summary.registry_unread and summary.overall_level == LEVEL_CHECK_NEEDED:
+        text = SUMMARY_REGISTRY_UNREAD
+    else:
+        text = SUMMARY_TEMPLATES[summary.overall_level].format(**numbers)
     if counts.unknown > 0:
         text += SUMMARY_UNKNOWN_SUFFIX.format(**numbers)
     return text
