@@ -23,10 +23,13 @@ TOOLS: list[BaseTool] = [
         policy_search_notices,
         name="policy_search_notices",
         description=(
-            "청년월세 지원 공고문·FAQ·매뉴얼에서 질문과 관련된 원문 문단을 찾습니다. "
-            "operation은 SEARCH_PASSAGES를 씁니다. question에는 개인정보 없이 "
-            "완결된 질문을 넣습니다(예: 군 복무 기간만큼 연령 상한을 늘려 주나요?). "
-            "돌려준 문단에 없는 내용은 답하지 않습니다."
+            "공공임대·지원정책 공고를 찾습니다. "
+            "LIST_NOTICES: district_codes(서울 구 시군구 코드)의 모집 중·30일 안 시작 공고를 "
+            "구별 최대 3건 돌려주고, 없으면 최근 공고와 다음 모집 예상 달을 돌려줍니다. "
+            "SEARCH_PASSAGES: 청년월세 공고문·FAQ·매뉴얼에서 질문과 관련된 원문 문단을 찾습니다. "
+            "question에는 개인정보 없이 완결된 질문을 넣습니다"
+            "(예: 군 복무 기간만큼 연령 상한을 늘려 주나요?). "
+            "돌려준 공고·문단에 없는 내용은 답하지 않습니다."
         ),
         domain=Domain.POLICY,
     ),

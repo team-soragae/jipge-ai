@@ -13,26 +13,48 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import BadRequestError, ExternalAPIError
 from app.db.session import get_sessionmaker
 from app.domains.policy.chunking import CHUNK_VERSION
+from app.domains.policy.districts import SEOUL_DISTRICTS
 from app.domains.policy.embedding import Embedder, make_embedder
 from app.domains.policy.engine import judge_eligibility
+from app.domains.policy.notice_list import build_notice_list, fetch_notice_rows
 from app.domains.policy.notice_search import search_passages
 from app.domains.policy.rules import load_rule_set
 from app.domains.policy.schemas import (
     NoticePassage,
     NoticeSearchOperation,
+    NoticeSeverity,
     PolicyConditions,
+    PolicyJudgeOutcome,
     PolicyJudgeRequest,
     PolicyJudgeResult,
     PolicySearchData,
     PolicySearchRequest,
     ResultBasis,
+    ToolWarning,
 )
+from app.domains.policy.what_if import apply_overrides, attach_changes
 from app.schemas import tool_result as common
 
 logger = logging.getLogger(__name__)
 
-# 근거 문단이 없을 때 (명세 9절 reason code)
+# 명세 9·10절 reason code
 NO_PASSAGE_CODE = "POLICY_NO_SUPPORTING_PASSAGE"
+NO_ACTIVE_NOTICE_CODE = "POLICY_NO_ACTIVE_NOTICE"
+PREVIOUS_NOTICE_CODE = "POLICY_USING_PREVIOUS_NOTICE"
+
+# What-if 결과 안내 (ai #55, REQ-037). 카드가 실제 조건 결과로 오해하지 않게 한다
+WHAT_IF_WARNING = ToolWarning(
+    code="POLICY_WHAT_IF_RESULT",
+    severity=NoticeSeverity.INFO,
+    message_key="policy.what_if_result",
+    safe_message="가정한 조건으로 다시 판정한 결과예요. 저장된 조건은 바뀌지 않았어요.",
+)
+
+
+class InvalidDistrictCodeError(BadRequestError):
+    """서울 25개 구 코드가 아닌 시군구 코드 (명세 10절)."""
+
+    code = "POLICY_INVALID_DISTRICT_CODE"
 
 
 async def policy_judge_eligibility(req: PolicyJudgeRequest) -> PolicyJudgeResult:
@@ -40,9 +62,6 @@ async def policy_judge_eligibility(req: PolicyJudgeRequest) -> PolicyJudgeResult
 
     DB·외부 API·LLM을 쓰지 않는다. 같은 입력·기준일·규칙 버전이면 결과가 같다.
     """
-    if req.overrides is not None:
-        raise BadRequestError("What-if 판정은 아직 지원하지 않습니다.")
-
     ctx = req.execution_context
     try:
         rule_set = load_rule_set(ctx.rule_version)
@@ -52,17 +71,33 @@ async def policy_judge_eligibility(req: PolicyJudgeRequest) -> PolicyJudgeResult
     conditions = PolicyConditions(
         **{name: getattr(req, name) for name in PolicyConditions.model_fields}
     )
-    outcome = judge_eligibility(
-        conditions,
-        evaluation_date=ctx.evaluation_date,
-        policy_ids=req.policy_ids,
-        rule_set=rule_set,
-    )
+
+    def judge(c: PolicyConditions) -> PolicyJudgeOutcome:
+        return judge_eligibility(
+            c,
+            evaluation_date=ctx.evaluation_date,
+            policy_ids=req.policy_ids,
+            rule_set=rule_set,
+        )
+
+    warnings: list[ToolWarning] = []
+    if req.overrides is None:
+        outcome = judge(conditions)
+    else:
+        # What-if (ai #55): 가정 조건으로 다시 판정하고 원래 결과와의 차이를 붙인다
+        what_if = apply_overrides(conditions, req.overrides)
+        outcome = attach_changes(judge(what_if), judge(conditions))
+        warnings.append(WHAT_IF_WARNING)
+        logger.info(
+            "policy_judge what_if paths=%s policies=%d",
+            sorted(req.overrides),
+            len(outcome.data.policies),
+        )
     return PolicyJudgeResult(
         status=outcome.status,
         data=outcome.data,
         missing_fields=outcome.missing_fields,
-        warnings=[],
+        warnings=warnings,
         assumptions=outcome.assumptions,
         basis=ResultBasis(
             evaluation_date=outcome.evaluation_date,
@@ -80,7 +115,8 @@ async def policy_search_notices(req: PolicySearchRequest) -> common.ToolResult[P
     원문 검색은 질문 1개를 Gemini로 임베딩한다(유료, 질문 1개에 1원 미만).
     """
     if req.operation is NoticeSearchOperation.LIST_NOTICES:
-        raise BadRequestError("공고 목록 조회는 아직 지원하지 않습니다.")  # ai #54
+        async with get_sessionmaker()() as session:
+            return await list_notices(req, session=session)
 
     try:
         embedder = make_embedder()
@@ -166,4 +202,77 @@ async def search_notice_passages(
         ),
         rule_version=None,
         data_version=f"{CHUNK_VERSION}:{embedder.model}",
+    )
+
+
+def _district_names(codes: list[str]) -> list[str] | None:
+    """시군구 코드를 중복 없이 구 이름으로 바꾼다(D-29). 비면 None(서울 전체)."""
+    unique = list(dict.fromkeys(codes))
+    invalid = [c for c in unique if c not in SEOUL_DISTRICTS]
+    if invalid:
+        raise InvalidDistrictCodeError(
+            "서울 구 코드가 아닙니다.", detail={"district_codes": invalid}
+        )
+    return [SEOUL_DISTRICTS[c] for c in unique] or None
+
+
+async def list_notices(
+    req: PolicySearchRequest, *, session: AsyncSession
+) -> common.ToolResult[PolicySearchData]:
+    """LIST_NOTICES 본체 (REQ-028, D-29, D-31). 테스트에서 세션을 주입한다."""
+    started = perf_counter()
+    districts = _district_names(req.district_codes)
+    today = req.execution_context.evaluation_date
+    rows = await fetch_notice_rows(session, districts)
+    outcome = build_notice_list(rows, districts, today)
+    notices = outcome.notices
+    logger.info(
+        "policy_search_notices operation=%s districts=%d results=%d previous=%d ms=%d",
+        req.operation.value,
+        len(districts or []),
+        len(notices),
+        len(outcome.previous_for),
+        (perf_counter() - started) * 1000,
+    )
+
+    warnings = []
+    if outcome.previous_for:
+        warnings.append(
+            common.ToolWarning(
+                code=PREVIOUS_NOTICE_CODE,
+                severity=common.WarningSeverity.INFO,
+                message_key="policy.using_previous_notice",
+                safe_message=(
+                    "모집 중인 공고가 없어 최근 공고와 다음 모집 예상 시기를 보여 드립니다."
+                ),
+            )
+        )
+    if [d for d in outcome.empty_for if d is not None] or not notices:
+        warnings.append(
+            common.ToolWarning(
+                code=NO_ACTIVE_NOTICE_CODE,
+                severity=common.WarningSeverity.INFO,
+                message_key="policy.no_active_notice",
+                safe_message="해당 지역의 공고를 찾지 못했습니다.",
+            )
+        )
+    collected = [r.collected_at for r in rows if r.collected_at is not None]
+    return common.ToolResult[PolicySearchData](
+        status=common.ToolResultStatus.OK if notices else common.ToolResultStatus.NO_RESULT,
+        data=PolicySearchData(notices=notices),
+        missing_fields=[],
+        warnings=warnings,
+        assumptions=[],
+        basis=common.ResultBasis(
+            evaluation_date=today,
+            sources=[
+                common.SourceRef(
+                    source_id=n.notice_id, title=n.title, url=n.url, as_of_date=n.notice_date
+                )
+                for n in notices
+            ],
+        ),
+        rule_version=None,
+        # 공고 snapshot: 가장 최근 수집 시각의 날짜 (명세 5절)
+        data_version=f"notices:{max(collected):%Y-%m-%d}" if collected else None,
     )

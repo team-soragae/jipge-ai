@@ -262,6 +262,23 @@ class ApplyInfo(_Out):
     period_text: str
 
 
+class WhatIfChangeKind(StrEnum):
+    """What-if에서 달라진 항목 종류 (ai #55)."""
+
+    ELIGIBILITY_STATUS = "ELIGIBILITY_STATUS"  # 정책 판정 상태
+    CONDITION_RESULT = "CONDITION_RESULT"  # 조건별 PASS/FAIL/UNKNOWN
+    MONTHLY_BENEFIT = "MONTHLY_BENEFIT"  # 예상 월 지원액(원). 지원 대상이 아니면 null
+
+
+class WhatIfChange(_Out):
+    """원래 조건 결과(before)와 가정 조건 결과(after)의 차이 하나. 입력 원값은 담지 않는다."""
+
+    kind: WhatIfChangeKind
+    condition_id: ConditionId | None = None  # CONDITION_RESULT일 때만
+    before: str | int | None
+    after: str | int | None
+
+
 class PolicyEligibility(_Out):
     policy_id: PolicyId
     policy_name: str
@@ -271,7 +288,7 @@ class PolicyEligibility(_Out):
     notices: list[PolicyNotice]
     apply: ApplyInfo | None  # NOT_SUPPORTED 정책은 규칙이 없어 None
     rule_version: str
-    what_if_changes: list[Any] | None = None  # What-if는 ai #55
+    what_if_changes: list[WhatIfChange] | None = None  # What-if가 아니면 null (ai #55)
 
 
 class HousingCostComparison(_Out):
@@ -328,7 +345,11 @@ class PolicyJudgeRequest(PolicyConditions):
         default=None, description="판정할 정책. 없으면 지원 정책 전체"
     )
     overrides: dict[str, Any] | None = Field(
-        default=None, description="What-if 가정값 (ai #55). 지금은 지원하지 않는다"
+        default=None,
+        description=(
+            "What-if 가정값 (ai #55). state 경로(예: conditions.income.householdMonthlyKrw)를 "
+            "키로, 가정한 값을 값으로 준다. 원래 조건과 저장된 state는 바뀌지 않는다"
+        ),
     )
     execution_context: ExecutionContext
 
@@ -416,10 +437,34 @@ class NoticePassage(BaseModel):
     score: float = Field(description="코사인 유사도(1 - 거리). 클수록 가깝다")
 
 
+class Notice(BaseModel):
+    """공고 목록 한 건 (명세 6절 Notice, REQ-028·D-29·D-31)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    notice_id: str
+    policy_id: str | None = Field(description="판정 규칙의 정책 ID. 없으면 판정 미지원 공고")
+    provider: str = Field(description="공고 기관: MOLIT, SEOUL, SH, LH")
+    title: str = Field(description="공고명")
+    district: str | None = Field(description="구 이름. null이면 서울 전체 공고")
+    sigungu_code: str | None = Field(description="시군구 코드 5자리. null이면 서울 전체 공고")
+    notice_date: date = Field(description="공고일")
+    apply_start: date | None = Field(description="접수 시작일")
+    apply_end: date | None = Field(description="접수 마감일")
+    apply_status: ApplicationStatus = Field(description="기준일로 다시 계산한 접수 상태")
+    is_previous: bool = Field(
+        description="모집 중·30일 안 시작 공고가 없어 대신 보여 주는 최근 공고인지 (D-31)"
+    )
+    expected_next_month: str | None = Field(
+        description="다음 모집 예상 달(YYYY-MM). 최근 공고일 기준이며 최근 공고일 때만 값이 있다"
+    )
+    url: HttpUrl
+
+
 class PolicySearchData(BaseModel):
     """ToolResult.data (명세 6절)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    notices: list[Any] = []  # 공고 목록은 ai #54에서 Notice 모델로 채운다
+    notices: list[Notice] = []
     passages: list[NoticePassage] = []
