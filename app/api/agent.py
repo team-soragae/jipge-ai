@@ -26,7 +26,7 @@ from app.agent.follow_up import (
     follows_region_card,
 )
 from app.agent.intent import TaskName, extract_intent
-from app.agent.intent_llm import get_intent_llm
+from app.agent.intent_llm import get_intent_llm, require_intent_key_in_prod
 from app.agent.result_text import (
     ask_missing,
     describe_result,
@@ -40,6 +40,9 @@ from app.api.streams import publish_event, read_events, start_events, wait_for_e
 from app.clients import spring
 from app.clients.jwks import UpstreamUnavailableError
 from app.core.exceptions import JipgeError
+
+# 앱을 켤 때 이 파일을 불러오므로, 운영에서 키가 없으면 여기서 시작을 멈춘다
+require_intent_key_in_prod()
 
 router = APIRouter(tags=["agent"])
 

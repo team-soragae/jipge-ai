@@ -15,6 +15,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.agent.intent import Intent, IntentLLM
 from app.agent.prompts import INTENT_PROMPT
+from app.core.config import get_settings
 
 logger = logging.getLogger(__name__)
 
@@ -23,11 +24,11 @@ INTENT_TIMEOUT_SECONDS = 10.0
 
 
 class IntentLLMSettings(BaseSettings):
-    """Gemini 키. 법령 임베딩과 같은 키를 쓴다."""
+    """Agent 전용 키를 쓴다."""
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    google_api_key: SecretStr | None = Field(default=None, validation_alias="GOOGLE_API_KEY")
+    google_api_key: SecretStr | None = Field(default=None, validation_alias="AGENT_GOOGLE_API_KEY")
 
 
 def make_intent_llm(model: Runnable[Any, Any], timeout_seconds: float) -> IntentLLM:
@@ -48,7 +49,7 @@ def get_intent_llm() -> IntentLLM | None:
     """Gemini를 한 번만 만들어 다시 쓴다. 키가 없으면 None이고, 이때는 키워드로 분류한다."""
     key = IntentLLMSettings().google_api_key
     if not key:
-        logger.warning("GOOGLE_API_KEY가 없어 의도를 키워드로 분류한다")
+        logger.warning("AGENT_GOOGLE_API_KEY가 없어 의도를 키워드로 분류한다")
         return None
     model = ChatGoogleGenerativeAI(
         model=INTENT_MODEL,
@@ -60,3 +61,11 @@ def get_intent_llm() -> IntentLLM | None:
     return make_intent_llm(
         model.with_structured_output(Intent, method="json_schema"), INTENT_TIMEOUT_SECONDS
     )
+
+
+def require_intent_key_in_prod() -> None:
+    """운영에서 키가 없으면 앱을 시작하지 않는다. 조용히 키워드 분류로 바뀌는 것을 막는다."""
+    if get_settings().app_env != "prod":
+        return
+    if not IntentLLMSettings().google_api_key:
+        raise RuntimeError("운영 환경에 AGENT_GOOGLE_API_KEY가 없습니다")
