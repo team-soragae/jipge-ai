@@ -1,0 +1,313 @@
+"""공고문 원문 검색 테스트 (docs/tools/policy_search_notices.md, ai #53).
+
+실제 임베딩 API는 부르지 않는다. 가짜 임베더와 축 벡터(한 칸만 1인 벡터)를 쓴다.
+"""
+
+from collections.abc import Sequence
+from datetime import date
+
+import pytest
+from pydantic import ValidationError
+
+from app.core.exceptions import BadRequestError, ExternalAPIError
+from app.domains.policy import service
+from app.domains.policy.embedding import EmbeddingProvider, EmbeddingResult
+from app.domains.policy.models import EMBEDDING_DIM, EMBEDDING_MODEL
+from app.domains.policy.notice_search import PassageHit
+from app.domains.policy.schemas import (
+    ExecutionContext,
+    NoticeSearchOperation,
+    PolicyId,
+    PolicySearchRequest,
+)
+from app.schemas.tool_result import ToolResultStatus
+from app.tools.registry import get_tool
+
+CTX = ExecutionContext(evaluation_date=date(2026, 12, 28))
+QUESTION = "군 복무 기간만큼 연령 상한을 늘려 주나요?"
+
+
+def _vec(axis: int) -> list[float]:
+    v = [0.0] * EMBEDDING_DIM
+    v[axis] = 1.0
+    return v
+
+
+def request(**overrides) -> PolicySearchRequest:
+    fields = {
+        "operation": NoticeSearchOperation.SEARCH_PASSAGES,
+        "question": QUESTION,
+        "execution_context": CTX,
+    }
+    return PolicySearchRequest(**(fields | overrides))
+
+
+class FakeEmbedder:
+    provider = EmbeddingProvider.OPENAI
+    model = EMBEDDING_MODEL
+
+    def __init__(self, vector: list[float] | None = None, fail: bool = False) -> None:
+        self.vector = vector or _vec(0)
+        self.fail = fail
+        self.calls: list[tuple[list[str], str]] = []
+
+    async def embed(self, texts: Sequence[str], *, kind: str) -> EmbeddingResult:
+        self.calls.append((list(texts), kind))
+        if self.fail:
+            raise RuntimeError("api down")
+        return EmbeddingResult([self.vector], total_tokens=12, price_per_1m_usd=0.02)
+
+
+def _hit(chunk_id: int, distance: float, **overrides) -> PassageHit:
+    fields = {
+        "chunk_id": chunk_id,
+        "notice_id": "MOLIT_YOUTH_MONTHLY_RENT_2026",
+        "notice_title": "국토교통부 청년월세 지원사업 매뉴얼(2026.3)",
+        "source_title": "국토교통부 청년월세 지원사업 매뉴얼(2026.3)",
+        "page": 31,
+        "clause": "Q12",
+        "content": "병역의무를 이행한 경우 복무 기간만큼 연령을 연장한다.",
+        "url": "https://www.bokjiro.go.kr",
+        "distance": distance,
+    }
+    return PassageHit(**(fields | overrides))
+
+
+# ---------------------------------------------------------------------------
+# 입력 검증 (명세 4·9절)
+# ---------------------------------------------------------------------------
+
+
+def test_request_defaults() -> None:
+    req = request()
+    assert req.top_k == 5
+    assert req.policy_ids == []
+    assert req.district_codes == []
+
+
+@pytest.mark.parametrize("question", [None, "", "   "])
+def test_search_passages_requires_question(question) -> None:
+    with pytest.raises(ValidationError):
+        request(question=question)
+
+
+def test_question_length_limit() -> None:
+    with pytest.raises(ValidationError):
+        request(question="가" * 501)
+
+
+@pytest.mark.parametrize("top_k", [0, 11])
+def test_top_k_range(top_k: int) -> None:
+    with pytest.raises(ValidationError):
+        request(top_k=top_k)
+
+
+def test_district_code_must_be_five_digits() -> None:
+    with pytest.raises(ValidationError):
+        request(district_codes=["1144"])
+
+
+def test_list_notices_needs_no_question() -> None:
+    req = request(operation=NoticeSearchOperation.LIST_NOTICES, question=None)
+    assert req.question is None
+
+
+@pytest.mark.anyio
+async def test_list_notices_not_supported_yet() -> None:
+    req = request(operation=NoticeSearchOperation.LIST_NOTICES, question=None)
+    with pytest.raises(BadRequestError):
+        await service.policy_search_notices(req)
+
+
+# ---------------------------------------------------------------------------
+# 검색 결과 모양 (명세 5·6절). DB 검색은 가짜로 바꾼다
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def fake_search(monkeypatch):
+    calls: list[dict] = []
+    hits: list[PassageHit] = []
+
+    async def fake(session, query_vector, **kwargs):
+        calls.append({"vector": list(query_vector), **kwargs})
+        return hits
+
+    monkeypatch.setattr(service, "search_passages", fake)
+    return calls, hits
+
+
+@pytest.mark.anyio
+async def test_question_embedded_as_query_and_passed_to_search(fake_search) -> None:
+    calls, _ = fake_search
+    embedder = FakeEmbedder(_vec(7))
+
+    await service.search_notice_passages(
+        request(top_k=3, policy_ids=[PolicyId.MOLIT_YOUTH_MONTHLY_RENT]),
+        session=None,
+        embedder=embedder,
+    )
+
+    assert embedder.calls == [([QUESTION], "query")]
+    assert calls == [
+        {
+            "vector": _vec(7),
+            "embedding_model": EMBEDDING_MODEL,
+            "top_k": 3,
+            "policy_ids": ["MOLIT_YOUTH_MONTHLY_RENT"],
+        }
+    ]
+
+
+@pytest.mark.anyio
+async def test_passages_keep_source_and_order(fake_search) -> None:
+    _, hits = fake_search
+    hits += [_hit(11, 0.2), _hit(5, 0.35, page=None, clause=None)]
+
+    result = await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    assert result.status is ToolResultStatus.OK
+    assert result.data is not None
+    assert result.data.notices == []
+    first, second = result.data.passages
+    assert (first.chunk_id, first.page, first.clause, first.score) == ("11", 31, "Q12", 0.8)
+    assert str(first.url) == "https://www.bokjiro.go.kr/"
+    assert (second.chunk_id, second.page, second.clause) == ("5", None, None)
+    assert [s.chunk_id for s in result.basis.sources] == ["11", "5"]
+    assert result.basis.sources[0].article == "Q12"
+    assert result.basis.evaluation_date == date(2026, 12, 28)
+    assert result.warnings == []
+    assert result.rule_version is None
+    assert result.data_version == f"chunk-v1:{EMBEDDING_MODEL}"
+
+
+@pytest.mark.anyio
+async def test_no_passage_returns_no_result(fake_search) -> None:
+    result = await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    assert result.status is ToolResultStatus.NO_RESULT
+    assert result.data is not None
+    assert result.data.passages == []
+    assert [w.code for w in result.warnings] == ["POLICY_NO_SUPPORTING_PASSAGE"]
+
+
+@pytest.mark.anyio
+async def test_embedding_failure_is_external_error(fake_search) -> None:
+    with pytest.raises(ExternalAPIError):
+        await service.search_notice_passages(
+            request(), session=None, embedder=FakeEmbedder(fail=True)
+        )
+
+
+@pytest.mark.anyio
+async def test_log_has_no_question_text(fake_search, caplog) -> None:
+    caplog.set_level("INFO", logger=service.__name__)
+    await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    assert caplog.records
+    assert all(QUESTION not in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_missing_api_key_is_external_error(monkeypatch) -> None:
+    def no_key(provider):
+        raise RuntimeError(".env에 POLICY_OPENAI_API_KEY가 없다")
+
+    monkeypatch.setattr(service, "make_embedder", no_key)
+    with pytest.raises(ExternalAPIError):
+        await service.policy_search_notices(request())
+
+
+def test_tool_registered() -> None:
+    tool = get_tool("policy_search_notices")
+    assert tool.metadata == {"domain": "policy"}
+    assert "question" in tool.args_schema.model_fields
+
+
+# ---------------------------------------------------------------------------
+# DB (jipge-infra DB 실행 후 uv run pytest -m db). 테스트 공고만 정책 필터로 골라 본다
+# ---------------------------------------------------------------------------
+TEST_NOTICE_ID = "test_search_notice"
+TEST_POLICY_ID = "TEST_SEARCH_POLICY"
+
+
+@pytest.fixture
+async def search_fixture():
+    from sqlalchemy import delete
+
+    from app.db.session import dispose_engine, get_sessionmaker
+    from app.domains.policy.models import PolicyNotice, PolicyNoticeChunk
+
+    async def wipe() -> None:
+        async with get_sessionmaker()() as s, s.begin():
+            await s.execute(delete(PolicyNotice).where(PolicyNotice.notice_id == TEST_NOTICE_ID))
+
+    await wipe()
+    async with get_sessionmaker()() as s, s.begin():
+        s.add(
+            PolicyNotice(
+                notice_id=TEST_NOTICE_ID,
+                policy_id=TEST_POLICY_ID,
+                provider="SEOUL",
+                title="테스트 공고",
+                notice_date=date(2026, 4, 30),
+                notice_year=2026,
+                apply_status="CLOSED",
+                url="https://example.com/notice",
+            )
+        )
+        await s.flush()
+        for axis, page, model in [
+            (0, 1, EMBEDDING_MODEL),
+            (1, 2, EMBEDDING_MODEL),
+            (2, 3, EMBEDDING_MODEL),
+            (0, 4, "other-model"),  # 질문과 같은 방향이지만 모델이 달라 빠져야 한다
+        ]:
+            s.add(
+                PolicyNoticeChunk(
+                    notice_id=TEST_NOTICE_ID,
+                    source_title="테스트 FAQ",
+                    page=page,
+                    clause=f"Q{page}",
+                    content=f"본문{page}",
+                    embedding=_vec(axis),
+                    embedding_model=model,
+                )
+            )
+    yield
+    await wipe()
+    await dispose_engine()
+
+
+@pytest.mark.db
+@pytest.mark.anyio
+async def test_db_search_orders_by_distance_and_filters(search_fixture) -> None:
+    from app.db.session import get_sessionmaker
+    from app.domains.policy.notice_search import search_passages
+
+    query = [0.0] * EMBEDDING_DIM
+    query[0], query[1] = 0.9, 0.1  # 0번 축에 가장 가깝고 그다음 1번 축
+
+    async with get_sessionmaker()() as s:
+        hits = await search_passages(
+            s, query, embedding_model=EMBEDDING_MODEL, top_k=2, policy_ids=[TEST_POLICY_ID]
+        )
+
+    assert [(h.page, h.clause) for h in hits] == [(1, "Q1"), (2, "Q2")]
+    assert hits[0].distance < hits[1].distance
+    assert hits[0].notice_title == "테스트 공고"
+    assert hits[0].source_title == "테스트 FAQ"
+    assert hits[0].url == "https://example.com/notice"
+
+
+@pytest.mark.db
+@pytest.mark.anyio
+async def test_db_search_unknown_policy_returns_nothing(search_fixture) -> None:
+    from app.db.session import get_sessionmaker
+    from app.domains.policy.notice_search import search_passages
+
+    async with get_sessionmaker()() as s:
+        hits = await search_passages(
+            s, _vec(0), embedding_model=EMBEDDING_MODEL, top_k=5, policy_ids=["NO_SUCH_POLICY"]
+        )
+    assert hits == []

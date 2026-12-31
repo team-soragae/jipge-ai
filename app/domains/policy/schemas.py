@@ -7,9 +7,9 @@ enum·필드 이름은 docs/tools/policy_judge_eligibility.md v0.2 3·4·6절과
 
 from datetime import date
 from enum import StrEnum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
 
 # ---------------------------------------------------------------------------
 # enum
@@ -357,3 +357,69 @@ class PolicyJudgeResult(_Out):
     basis: ResultBasis
     rule_version: str
     data_version: str | None
+
+
+# ---------------------------------------------------------------------------
+# policy_search_notices (docs/tools/policy_search_notices.md 4·6절)
+# ToolResult는 공통 모델(app/schemas/tool_result.py)을 쓴다.
+# ---------------------------------------------------------------------------
+
+QUESTION_MAX_CHARS = 500
+DEFAULT_TOP_K = 5
+MAX_TOP_K = 10
+
+
+class NoticeSearchOperation(StrEnum):
+    LIST_NOTICES = "LIST_NOTICES"  # 구별 공고 목록 (ai #54)
+    SEARCH_PASSAGES = "SEARCH_PASSAGES"  # 공고문 원문 문단 검색 (ai #53)
+
+
+class PolicySearchRequest(_Input):
+    """`policy_search_notices` 입력 (명세 4절)."""
+
+    operation: NoticeSearchOperation = Field(description="공고 목록 조회 또는 공고문 원문 검색")
+    district_codes: list[Annotated[str, Field(pattern=r"^\d{5}$")]] = Field(
+        default=[], description="시군구 코드 5자리. 비면 서울 전체 (공고 목록용)"
+    )
+    question: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=QUESTION_MAX_CHARS,
+        description="원문 검색용 완결된 질문. 개인정보(나이·소득 값 등)는 넣지 않는다",
+    )
+    policy_ids: list[PolicyId] = Field(default=[], description="검색 범위 정책. 비면 전체")
+    top_k: int = Field(default=DEFAULT_TOP_K, ge=1, le=MAX_TOP_K, description="검색 개수")
+    execution_context: ExecutionContext
+
+    @model_validator(mode="after")
+    def _question_for_search(self) -> "PolicySearchRequest":
+        if self.operation is NoticeSearchOperation.SEARCH_PASSAGES and not (
+            self.question and self.question.strip()
+        ):
+            raise ValueError("SEARCH_PASSAGES에는 question이 필요하다")
+        return self
+
+
+class NoticePassage(BaseModel):
+    """검색된 공고문 문단 (명세 6절). score는 ToolResult에만 두고 Card·LLM에는 넘기지 않는다."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_id: str
+    notice_id: str
+    notice_title: str = Field(description="공고명")
+    source_title: str = Field(description="문단이 나온 문서명 (공고문·FAQ·매뉴얼)")
+    page: int | None = Field(default=None, ge=1)
+    clause: str | None = Field(default=None, description="조항·제목")
+    content: str
+    url: HttpUrl
+    score: float = Field(description="코사인 유사도(1 - 거리). 클수록 가깝다")
+
+
+class PolicySearchData(BaseModel):
+    """ToolResult.data (명세 6절)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    notices: list[Any] = []  # 공고 목록은 ai #54에서 Notice 모델로 채운다
+    passages: list[NoticePassage] = []

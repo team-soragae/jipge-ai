@@ -6,7 +6,7 @@ from typing import Any, get_args
 import pytest
 
 from app.clients.spring import SpringError
-from app.domains.contract.document import crypto, service, store
+from app.domains.contract.document import crypto, service
 from app.domains.contract.document.fields import (
     LIST_KEYS,
     SCALAR_KEYS,
@@ -203,13 +203,13 @@ def test_edit_and_analyze_only_in_review(client, url, valkey, events, status):
     assert events == []
 
 
-def test_edit_after_expiry_is_410(client, url, monkeypatch):
+def test_edit_after_expiry_is_410(client, url, monkeypatch, valkey):
     """읽고 저장하는 사이에 만료되면 저장된 척하지 않는다."""
 
-    async def expired_save(valkey, document) -> bool:
-        return False
+    async def expired_set(key: str, value: str, **options: Any) -> None:
+        return None  # 키가 없으면 저장하지 않는다(xx)
 
-    monkeypatch.setattr(store, "save", expired_save)
+    monkeypatch.setattr(valkey, "set", expired_set)
 
     assert _put(client, url, {"key": "address", "value": "합성"}).status_code == 410
 
@@ -268,6 +268,94 @@ def test_analyze_returns_run_token_to_spring(client, url, monkeypatch):
     assert seen["jwt"]  # 로그인 쿠키의 JWT를 넘긴다
     assert seen["subject"] == accepted["subject"]
     assert seen["run_token"] == accepted["runToken"]
+
+
+def test_analyze_sends_confirmed_values(client, url, monkeypatch):
+    """목업이 아니라 사용자가 확인한 값으로 분석해 저장한다."""
+    sent: list[dict[str, Any]] = []
+
+    async def complete_run(report: dict[str, Any], run_token: str) -> dict[str, Any]:
+        sent.append(report)
+        return {"resultIds": [report["results"][0]["resultId"]]}
+
+    monkeypatch.setattr(service.spring, "complete_run", complete_run)
+    seizure = {"rankNo": "4", "registeredAt": "2026-01-02", "holder": "홍길동"}
+    _put(client, url, {"key": "seizures", "value": [{**seizure, "holderType": "PERSON"}]})
+
+    client.post(f"{url}/analyze", json={})
+
+    (report,) = sent
+    levels = {f["code"]: f["level"] for f in report["results"][0]["output"]["data"]["findings"]}
+    assert levels["SEIZURE"] == "SIGNAL"
+    assert report["riskAnalysis"]["resultId"] == report["results"][0]["resultId"]
+    assert report["riskAnalysis"]["confirmedData"]["editedKeys"] == ["seizures"]
+    assert "홍길동" not in json.dumps(report, ensure_ascii=False)
+
+
+def test_values_are_removed_after_analysis(client, url, valkey):
+    client.post(f"{url}/analyze", json={})
+
+    document = client.get(url).json()
+    assert (document["status"], document["fields"]) == ("ANALYZED", [])
+    (saved,) = valkey.data.values()
+    assert json.loads(crypto.decrypt(saved))["input"] == {}
+
+
+def test_failed_analysis_removes_values_and_hides_them_from_log(
+    client, url, events, monkeypatch, caplog
+):
+    async def broken(document: dict[str, Any]) -> None:
+        raise ValueError("홍길동 서울 마포구")
+
+    async def fake_publish_run_error(key: str, exc: Exception) -> None:
+        events.append("error")
+
+    monkeypatch.setattr(service.analysis, "analyze", broken)
+    monkeypatch.setattr(service, "publish_run_error", fake_publish_run_error)
+
+    client.post(f"{url}/analyze", json={})
+
+    document = client.get(url).json()
+    assert (document["status"], document["fields"]) == ("FAILED", [])
+    assert document["failureCode"] == "RISK_ANALYSIS_FAILED"
+    assert events == ["accept", "start", "error"]
+    assert "홍길동" not in caplog.text
+
+
+def test_second_click_is_409(client, url, valkey, events, monkeypatch):
+    """접수하는 사이 다른 요청이 먼저 분석을 시작했으면 두 번 분석하지 않는다."""
+
+    async def slow_accept(jwt: str | None) -> dict[str, Any]:
+        _set_status(valkey, "ANALYZING")
+        return {"runToken": "run-token", "subject": {"type": "MEMBER", "id": "1"}}
+
+    monkeypatch.setattr(service.spring, "accept_run", slow_accept)
+
+    assert client.post(f"{url}/analyze", json={}).status_code == 409
+    assert events == []
+
+
+def test_document_can_be_analyzed_again_when_run_is_not_created(client, url, monkeypatch):
+    async def broken_start(message: str) -> tuple[str, str]:
+        raise SpringError(503, "ANY", "작업을 만들지 못함")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "start_run", broken_start)
+        assert client.post(f"{url}/analyze", json={}).status_code == 503
+
+    assert client.get(url).json()["status"] == "REVIEW"
+    assert client.post(f"{url}/analyze", json={}).status_code == 202
+
+
+@pytest.mark.parametrize("value", ["2026.12.15", "20261215", "2026-W51-2", "2026-13-40", "어제"])
+def test_unreadable_issued_date_counts_as_missing(value):
+    """날짜로 읽을 수 없는 발급일은 Spring이 저장하지 못한다. 분석 전에 다시 입력받는다."""
+    fields = [
+        {"key": "issuedDate", "value": value},
+        {"key": "address", "value": "합성 주소"},
+        {"key": "owners", "value": [{"holder": "홍길동"}]},
+    ]
+    assert missing_required(fields) == ["issuedDate"]
 
 
 def test_analyze_stops_when_spring_refuses(client, url, events, monkeypatch):

@@ -7,6 +7,7 @@ from app.domains.contract.risk.masking import (
     mask_address_for_card,
     mask_address_for_summary,
     mask_holder,
+    strip_unit,
 )
 
 
@@ -93,3 +94,43 @@ def test_mask_address_for_summary_keeps_sigungu_and_road(address, expected):
 def test_mask_address_for_summary_is_empty_when_unreadable(address):
     """시군구와 그다음 지명을 찾지 못하면 빈 값이다. 그때 문장에서 주소를 뺀다."""
     assert mask_address_for_summary(address) == ""
+
+
+@pytest.mark.parametrize(
+    ("address", "dong", "ho", "expected"),
+    [
+        ("월드컵로 999 ○○아파트 101동 1203호", "101", "1203", "월드컵로 999 ○○아파트"),
+        ("월드컵로 999, 101동 제1203호", "101동", "1203호", "월드컵로 999"),
+        ("월드컵로 999 ○○빌라 203호", None, "203", "월드컵로 999 ○○빌라"),
+        ("월드컵로 999 101동1203호", "101", "1203", "월드컵로 999"),
+        # 화면이 "101동"에 동을 한 번 더 붙인 경우
+        ("월드컵로 999 101동동 1203호호", "101동", "1203호", "월드컵로 999"),
+        ("월드컵로 999 ○○아파트", "101", "1203", "월드컵로 999 ○○아파트"),
+        # 호수 3이 1203호의 뒷자리를 지우지 않는다
+        ("월드컵로 999 1203호", None, "3", "월드컵로 999 1203호"),
+        ("월드컵로 999", None, None, "월드컵로 999"),
+    ],
+)
+def test_strip_unit(address, dong, ho, expected):
+    assert strip_unit(address, dong, ho) == expected
+
+
+@pytest.mark.parametrize("ho", ["1203호", "제1203호", "지하101호", "B101호", "1203 호", "나호"])
+def test_ho_inside_address_is_hidden_on_card(ho):
+    """호수를 따로 입력하지 않고 주소에 적은 경우에도 가린다."""
+    assert mask_address_for_card(f"월드컵로 999 {ho}", None, None) == "월드컵로 999 ****호"
+
+
+def test_ho_right_after_dong_is_hidden():
+    assert mask_address_for_card("월드컵로 999 101동1203호", None, None) == (
+        "월드컵로 999 101동****호"
+    )
+
+
+def test_hidden_ho_is_shown_once():
+    masked = mask_address_for_card("월드컵로 999 203호 (서교동)", None, "203")
+    assert masked == "월드컵로 999 ****호 (서교동)"
+
+
+def test_building_name_with_ho_is_kept():
+    assert mask_address_for_card("월드컵로 999 3호관", None, None) == "월드컵로 999 3호관"

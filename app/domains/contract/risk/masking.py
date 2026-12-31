@@ -62,6 +62,13 @@ def mask_holder(holder: str | None, holder_type: str | None) -> str:
 
 HIDDEN_HO = "****호"  # 카드에서 호수 대신 보여 주는 값
 
+# 주소 문장 안의 호수 (예: 1203호, 제1203호, 지하101호, B101호, 나호).
+# 앞은 띄어쓰기·기호이거나 "101동1203호"처럼 동·층이다. "3호관"처럼 뒤에 글자가 오면 호수가 아니다
+_HO_IN_ADDRESS = re.compile(
+    r"(?:(?<![0-9A-Za-z가-힣])|(?<=[동층]))(?:제\s*)?"
+    r"(?:(?:지하|[Bb])?\s*[0-9]+(?:-[0-9]+)?|[가나다라마바사아자차카타파하])\s*호(?![0-9A-Za-z가-힣])"
+)
+
 # 시군구 이름 (예: 마포구, 수원시, 가상군)
 _SIGUNGU_PATTERN = re.compile(r"[가-힣]+(?:시|군|구)")
 # 시도 이름은 '시'로 끝나도 시군구가 아니다 (서울특별시, 부산광역시, 세종특별자치시)
@@ -70,22 +77,38 @@ _SIDO_SUFFIX_PATTERN = re.compile(r".+(?:특별시|광역시|특별자치시)")
 _PLACE_PATTERN = re.compile(r"[가-힣0-9]*[가-힣][가-힣0-9]*(?:로|길|읍|면|동|리|가)")
 
 
+def strip_unit(address: str, dong: str | None, ho: str | None) -> str:
+    """표시용 주소 끝에 붙은 동·호를 뗀다.
+
+    화면은 "도로명주소 건물명 101동 1203호"처럼 동·호를 붙여 보내고, 동·호를 따로도 보낸다.
+    떼지 않으면 보고서에 동·호가 두 번 나오고, 카드에서 호수가 가려지지 않는다.
+    """
+    text = address.strip()
+    for value, suffix in ((ho, "호"), (dong, "동")):
+        unit = (value or "").strip().removesuffix(suffix).strip()
+        if unit:
+            pattern = rf"(?:^|(?<=[\s,동층]))(?:제\s*)?{re.escape(unit)}\s*{suffix}+$"
+            text = re.sub(pattern, "", text).rstrip(" ,")
+    return text or address.strip()
+
+
 def mask_address_for_card(address: str | None, dong: str | None, ho: str | None) -> str:
     """카드·이력 목록용 주소. 주소와 동은 남기고 호수는 가린다.
 
-    address: 업로드 때 고른 표시 주소(주소 검색 결과라 호수가 들어 있지 않다).
+    address: 업로드 때 고른 표시 주소. 호수가 섞여 있어도 가린다.
     dong, ho: 업로드 때 입력한 동·호. 호수는 값이 있으면 HIDDEN_HO로 바꾼다.
     동은 화면에 보여 주는 값이라 입력한 글자를 그대로 쓰고, '동'으로 끝나지 않으면 붙인다.
     """
-    parts = [(address or "").strip()]
+    address_text = _HO_IN_ADDRESS.sub(HIDDEN_HO, (address or "").strip())
+    parts = [address_text]
     # 동과 호수를 담을 리스트
     unit = []
     dong_text = (dong or "").strip()
     # 동 입력값이 있으면 뒤에 동을 붙인다
     if dong_text:
         unit.append(dong_text if dong_text.endswith("동") else f"{dong_text}동")
-    # 호수 마스킹 처리
-    if (ho or "").strip():
+    # 호수 마스킹 처리. 주소 안에서 이미 가렸으면 또 붙이지 않는다
+    if (ho or "").strip() and HIDDEN_HO not in address_text:
         unit.append(HIDDEN_HO)
     # 동호수 합치기
     if unit:

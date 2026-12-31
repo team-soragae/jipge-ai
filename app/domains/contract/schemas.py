@@ -186,7 +186,9 @@ class UpdateFieldsResponse(_CamelModel):
 class AnalyzeRequest(_CamelModel):
     """분석 진행 요청. JSON은 conversationId? 하나 (안 보내도 된다)."""
 
-    conversation_id: str | None = None  # 대화에서 눌렀으면 그 대화. 결과 카드를 붙일 곳
+    # 대화에서 눌렀으면 그 대화. 결과 카드를 붙일 곳
+    # 길이는 Spring과 같다. 여기서 막지 않으면 분석을 다 하고 저장할 때 실패한다
+    conversation_id: str | None = Field(default=None, max_length=30)
 
 
 class AnalyzeResponse(_CamelModel):

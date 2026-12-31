@@ -5,10 +5,13 @@ from typing import Any
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
+from redis.exceptions import WatchError
 
+from app.domains.contract.building.building_resolver import STATUS_ERROR, ResolveResult
 from app.domains.contract.config import ContractSettings
 from app.domains.contract.document import crypto
 from app.domains.contract.document import router as document_router
+from app.domains.contract.risk import analysis
 
 TEST_KEY = Fernet.generate_key().decode()  # 테스트마다 새로 만든 키. 실제 키가 아니다
 
@@ -21,8 +24,18 @@ def document_key(monkeypatch: pytest.MonkeyPatch) -> str:
     return TEST_KEY
 
 
+@pytest.fixture(autouse=True)
+def no_building_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
+    """건축물대장을 실제로 부르지 않는다. 조회 실패로 두면 시세 표(DB)도 읽지 않는다."""
+
+    async def unavailable(address: Any, *, dong: str | None, ho: str | None) -> ResolveResult:
+        return ResolveResult(status=STATUS_ERROR)
+
+    monkeypatch.setattr(analysis, "resolve_building", unavailable)
+
+
 class FakeValkey:
-    """테스트용 메모리 Valkey. 문서 저장소가 쓰는 get·set만 흉내 낸다(만료 시간은 다루지 않는다)."""
+    """테스트용 메모리 Valkey. 문서 저장소가 쓰는 명령만 흉내 낸다(만료 시간은 다루지 않는다)."""
 
     def __init__(self) -> None:
         self.data: dict[str, str] = {}
@@ -43,6 +56,40 @@ class FakeValkey:
             return None  # 있을 때만 쓰기: 키가 없으면 만들지 않는다
         self.data[key] = value
         return True
+
+    def pipeline(self, *, transaction: bool = True) -> "FakePipeline":
+        return FakePipeline(self)
+
+
+class FakePipeline:
+    """watch한 뒤 값이 바뀌면 execute가 WatchError를 내는 것까지 흉내 낸다."""
+
+    def __init__(self, valkey: FakeValkey) -> None:
+        self.valkey = valkey
+        self.queued: list[tuple[str, str, dict[str, Any]]] | None = None
+
+    async def __aenter__(self) -> "FakePipeline":
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    async def watch(self, key: str) -> None:
+        self.key, self.seen, self.queued = key, self.valkey.data.get(key), None
+
+    async def get(self, key: str) -> str | None:
+        return await self.valkey.get(key)
+
+    def multi(self) -> None:
+        self.queued = []
+
+    def set(self, key: str, value: str, **options: Any) -> None:
+        self.queued.append((key, value, options))
+
+    async def execute(self) -> list[bool | None]:
+        if self.valkey.data.get(self.key) != self.seen:
+            raise WatchError()
+        return [await self.valkey.set(k, v, **options) for k, v, options in self.queued]
 
 
 @pytest.fixture
