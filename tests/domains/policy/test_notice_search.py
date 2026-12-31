@@ -9,7 +9,7 @@ from datetime import date
 import pytest
 from pydantic import ValidationError
 
-from app.core.exceptions import BadRequestError, ExternalAPIError
+from app.core.exceptions import ExternalAPIError
 from app.domains.policy import service
 from app.domains.policy.embedding import EmbeddingProvider, EmbeddingResult
 from app.domains.policy.models import EMBEDDING_DIM, EMBEDDING_MODEL
@@ -110,13 +110,6 @@ def test_district_code_must_be_five_digits() -> None:
 def test_list_notices_needs_no_question() -> None:
     req = request(operation=NoticeSearchOperation.LIST_NOTICES, question=None)
     assert req.question is None
-
-
-@pytest.mark.anyio
-async def test_list_notices_not_supported_yet() -> None:
-    req = request(operation=NoticeSearchOperation.LIST_NOTICES, question=None)
-    with pytest.raises(BadRequestError):
-        await service.policy_search_notices(req)
 
 
 # ---------------------------------------------------------------------------
