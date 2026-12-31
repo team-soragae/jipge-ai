@@ -25,11 +25,10 @@ from app.agent.result_text import ask_missing, explain_error
 from app.agent.tool_inputs import housing_form_to_conditions
 from app.agent.tool_runner import run_tool, today_kst
 from app.api.agent import CamelModel
-from app.api.auth import LoginRequiredError, verify_session_jwt
-from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
+from app.api.auth import ANY_MEMBER, owner_of, require_event_owner, subject_from_jwt
+from app.api.streams import publish_event, read_events, start_events
 from app.clients import spring
-from app.clients.valkey import get_valkey
-from app.core.exceptions import ExternalAPIError, JipgeError, NotFoundError
+from app.core.exceptions import ExternalAPIError, JipgeError
 
 router = APIRouter(tags=["runs"])
 
@@ -64,18 +63,6 @@ class CreateRunResponse(CamelModel):
 
     run_id: str
     events_url: str
-
-
-async def subject_from_jwt(token: str | None) -> dict[str, str]:
-    """쿠키의 세션 JWT를 검증하고 회원 ID(sub)로 runs/complete의 subject를 만든다.
-
-    쿠키 없음 → 401 LOGIN_REQUIRED, 검증 실패 → 401 SESSION_EXPIRED, JWKS 못 받음 → 503.
-    [확인] Spring runs/complete는 MEMBER만 받는다(backend #12 전). 명세상 탭 실행은 비회원도 쓴다.
-    """
-    if not token:
-        raise LoginRequiredError()
-    claims = await verify_session_jwt(token)  # sub는 필수 클레임이라 여기서 없을 수 없다
-    return {"type": "MEMBER", "id": str(claims["sub"])}
 
 
 async def _run_tool(key: str, tool: str, body: CreateRunRequest, accepted: dict[str, Any]) -> None:
@@ -152,20 +139,20 @@ async def publish_run_error(key: str, exc: Exception) -> None:
     await publish_event(key, "error", {**error, "retryable": True, "partial": False})
 
 
-async def start_run(message: str) -> tuple[str, str]:
+async def start_run(message: str, owner: str = ANY_MEMBER) -> tuple[str, str]:
     """실행 하나를 시작한다. runId를 만들고 첫 status를 Stream에 넣는다. (run_id, key)를 돌려준다.
 
     탭 실행과 등기부 분석 진행(documents.py)이 같이 쓴다. 202 응답보다 먼저 불러야 한다:
     그래야 화면이 바로 GET /runs/{runId}/events를 열어도 Stream이 있다.
     사용자 확인(subject_from_jwt)은 이 함수보다 먼저 한다. 401이면 Stream을 만들지 않는다.
+    owner(owner_of(subject))를 넘기면 그 사용자만 이벤트를 볼 수 있다.
     """
     # TODO: runId 형식은 명세에 없다 (확인 필요). turnId처럼 run_ + ULID로 둔다.
     run_id = f"run_{ULID()}"
     key = RUN_EVENTS_KEY.format(run_id=run_id)
 
     # phase TOOL_RUNNING: 인터페이스 명세 4.1 status phase 4종 중 하나. 문구는 명세에 없다
-    await publish_event(key, "status", {"phase": "TOOL_RUNNING", "message": message})
-    await get_valkey().expire(key, EVENTS_TTL_SECONDS)
+    await start_events(key, owner, {"phase": "TOOL_RUNNING", "message": message})
     return run_id, key
 
 
@@ -183,25 +170,23 @@ async def create_run(
     """탭 실행을 접수하고 실행 이벤트를 받을 주소를 돌려준다. 로그인 쿠키가 없으면 401."""
     # Stream을 만들기 전에 사용자를 확인한다. 401이면 run:* 키가 생기지 않는다
     token = request.cookies.get(spring.get_spring_settings().session_cookie_name)
-    await subject_from_jwt(token)
+    subject = await subject_from_jwt(token)
     # 실행 토큰을 받는다. 약관 동의 전이면 Spring이 403을 주고 그대로 화면에 간다
     accepted = await spring.accept_run(token)
 
-    run_id, key = await start_run("결과를 계산하고 있어요")
+    run_id, key = await start_run("결과를 계산하고 있어요", owner_of(subject))
     background_tasks.add_task(_run_tool, key, tool, body, accepted)
 
     return CreateRunResponse(run_id=run_id, events_url=f"/ai/v1/runs/{run_id}/events")
 
 
-async def require_run_access(run_id: str) -> str:
-    """실행 이벤트 Stream이 있는지 확인하고 키를 돌려준다. 없으면 404.
+async def require_run_access(run_id: str, request: Request) -> str:
+    """본인 실행인지 확인하고 이벤트 키를 돌려준다. 로그인 안 함 401, 없음 404, 남의 실행 403.
 
-    SSE 응답이 시작되면 상태 코드를 바꿀 수 없어서, 엔드포인트와 따로 두고 시작 전에 404를 낸다.
+    SSE 응답이 시작되면 상태 코드를 바꿀 수 없어서, 엔드포인트와 따로 두고 시작 전에 확인한다.
     """
-    # TODO: 인증을 붙이면 본인 실행인지도 여기서 확인한다
     key = RUN_EVENTS_KEY.format(run_id=run_id)
-    if not await get_valkey().exists(key):
-        raise NotFoundError("실행을 찾을 수 없습니다")
+    await require_event_owner(request, key, "실행을 찾을 수 없습니다")
     return key
 
 

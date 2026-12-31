@@ -1,0 +1,170 @@
+"""턴·실행 이벤트를 본인만 볼 수 있는지 확인한다 (Refs #137). Valkey와 JWT 검증은 가짜다."""
+
+from typing import Any
+
+import pytest
+
+from app.api import agent, auth, runs, streams
+from app.api.auth import SessionExpiredError
+from app.clients import spring
+
+
+class FakeValkey:
+    """Stream과 문자열 키를 dict로 흉내 낸다."""
+
+    def __init__(self) -> None:
+        self.data: dict[str, Any] = {}
+
+    async def set(self, key: str, value: str, ex: int) -> None:
+        self.data[key] = value
+
+    async def get(self, key: str) -> str | None:
+        return self.data.get(key)
+
+    async def exists(self, key: str) -> int:
+        return int(key in self.data)
+
+    async def expire(self, key: str, seconds: int) -> None:
+        pass
+
+    async def xadd(self, key: str, fields: dict[str, str]) -> None:
+        self.data.setdefault(key, []).append(fields)
+
+    async def xread(self, keys: dict[str, str], block: int) -> list[Any]:
+        [(key, last)] = keys.items()
+        entries = [(f"{i}-0", fields) for i, fields in enumerate(self.data[key], start=1)]
+        return [(key, [entry for entry in entries if entry[0] > last])]
+
+
+@pytest.fixture
+def valkey(monkeypatch: pytest.MonkeyPatch) -> FakeValkey:
+    fake = FakeValkey()
+    monkeypatch.setattr(streams, "get_valkey", lambda: fake)
+    monkeypatch.setattr(auth, "get_valkey", lambda: fake)
+
+    # 쿠키 값 "member-1"을 회원 1의 JWT로 본다
+    async def fake_verify(token: str) -> dict[str, Any]:
+        if not token.startswith("member-"):
+            raise SessionExpiredError()
+        return {"sub": token.removeprefix("member-")}
+
+    monkeypatch.setattr(auth, "verify_session_jwt", fake_verify)
+    return fake
+
+
+@pytest.fixture
+def turn_url(client, valkey, monkeypatch: pytest.MonkeyPatch) -> str:
+    """회원 1이 만든 턴의 이벤트 주소."""
+
+    async def fake_accept(*args: Any) -> dict[str, Any]:
+        return {"turnId": "t_1", "subject": {"type": "MEMBER", "id": "1"}}
+
+    async def fake_run(key: str, *args: Any) -> None:
+        await streams.publish_event(key, "done", {})
+
+    monkeypatch.setattr(agent.spring, "accept_turn", fake_accept)
+    monkeypatch.setattr(agent, "_run_turn", fake_run)
+    login(client, "member-1")
+    body = {"clientMessageId": "c_1", "input": {"type": "message", "text": "안녕"}}
+    return client.post("/ai/v1/conversations/c_1/turns", json=body).json()["eventsUrl"]
+
+
+@pytest.fixture
+def run_url(client, valkey, monkeypatch: pytest.MonkeyPatch) -> str:
+    """회원 1이 만든 탭 실행의 이벤트 주소."""
+
+    async def fake_accept(jwt: str | None) -> dict[str, Any]:
+        return {"runToken": "run-token", "subject": {"type": "MEMBER", "id": "1"}}
+
+    async def fake_run(key: str, *args: Any) -> None:
+        await streams.publish_event(key, "done", {})
+
+    monkeypatch.setattr(runs.spring, "accept_run", fake_accept)
+    monkeypatch.setattr(runs, "_run_tool", fake_run)
+    login(client, "member-1")
+    body = {"clientRunId": "r_1", "input": {}}
+    return client.post("/ai/v1/tools/recommend_regions/runs", json=body).json()["eventsUrl"]
+
+
+@pytest.fixture(params=["turn_url", "run_url"])
+def url(request: pytest.FixtureRequest) -> str:
+    return request.getfixturevalue(request.param)
+
+
+def login(client, token: str | None) -> None:
+    client.cookies.clear()
+    if token:
+        client.cookies.set(spring.get_spring_settings().session_cookie_name, token)
+
+
+def test_owner_can_read_events(client, url) -> None:
+    response = client.get(url)
+
+    assert response.status_code == 200
+    assert "event: status" in response.text
+    assert "event: done" in response.text
+
+
+@pytest.mark.parametrize(
+    "token, status, code",
+    [
+        ("member-2", 403, "FORBIDDEN_RESOURCE"),
+        ("expired", 401, "SESSION_EXPIRED"),
+        (None, 401, "LOGIN_REQUIRED"),
+    ],
+    ids=["다른회원", "만료", "로그인안함"],
+)
+def test_others_cannot_read_events(client, url, token, status, code) -> None:
+    login(client, token)
+    response = client.get(url)
+
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    assert "event:" not in response.text
+
+
+def test_guest_with_same_id_is_not_owner(client, valkey, url) -> None:
+    """저장된 사용자가 비회원 1이면 회원 1도 볼 수 없다."""
+    [owner_key] = [key for key in valkey.data if key.endswith(":owner")]
+    valkey.data[owner_key] = "GUEST:1"
+
+    assert client.get(url).status_code == 403
+
+
+def test_unknown_owner_is_blocked(client, valkey, url) -> None:
+    """누가 만들었는지 저장되지 않은 이벤트는 보여 주지 않는다."""
+    [owner_key] = [key for key in valkey.data if key.endswith(":owner")]
+    del valkey.data[owner_key]
+
+    assert client.get(url).status_code == 403
+
+
+@pytest.mark.parametrize("path", ["turns/t_none/events", "runs/run_none/events"])
+def test_missing_events_return_404(client, valkey, path) -> None:
+    login(client, "member-1")
+
+    assert client.get(f"/ai/v1/{path}").status_code == 404
+
+
+@pytest.mark.anyio
+async def test_run_without_owner_needs_login(client, valkey) -> None:
+    """등기부 분석은 아직 사용자를 넘기지 않는다. 로그인한 회원이면 볼 수 있다."""
+    run_id, key = await runs.start_run("등기부를 읽고 있어요")
+    await streams.publish_event(key, "done", {})
+    path = f"/ai/v1/runs/{run_id}/events"
+
+    login(client, "member-2")
+    assert client.get(path).status_code == 200
+    login(client, None)
+    assert client.get(path).status_code == 401
+
+
+@pytest.mark.anyio
+async def test_events_are_not_created_when_owner_is_not_saved(valkey, monkeypatch) -> None:
+    async def broken_set(*args: Any, **kwargs: Any) -> None:
+        raise ConnectionError("down")
+
+    monkeypatch.setattr(valkey, "set", broken_set)
+
+    with pytest.raises(ConnectionError):
+        await runs.start_run("결과를 계산하고 있어요", "MEMBER:1")
+    assert valkey.data == {}
