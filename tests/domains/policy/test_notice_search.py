@@ -43,7 +43,7 @@ def request(**overrides) -> PolicySearchRequest:
 
 
 class FakeEmbedder:
-    provider = EmbeddingProvider.OPENAI
+    provider = EmbeddingProvider.GEMINI
     model = EMBEDDING_MODEL
 
     def __init__(self, vector: list[float] | None = None, fail: bool = False) -> None:
@@ -210,8 +210,8 @@ async def test_log_has_no_question_text(fake_search, caplog) -> None:
 
 @pytest.mark.anyio
 async def test_missing_api_key_is_external_error(monkeypatch) -> None:
-    def no_key(provider):
-        raise RuntimeError(".env에 POLICY_OPENAI_API_KEY가 없다")
+    def no_key():
+        raise RuntimeError(".env에 GOOGLE_API_KEY가 없다")
 
     monkeypatch.setattr(service, "make_embedder", no_key)
     with pytest.raises(ExternalAPIError):

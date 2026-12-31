@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import BadRequestError, ExternalAPIError
 from app.db.session import get_sessionmaker
 from app.domains.policy.chunking import CHUNK_VERSION
-from app.domains.policy.embedding import Embedder, EmbeddingProvider, make_embedder
+from app.domains.policy.embedding import Embedder, make_embedder
 from app.domains.policy.engine import judge_eligibility
 from app.domains.policy.notice_search import search_passages
 from app.domains.policy.rules import load_rule_set
@@ -77,13 +77,13 @@ async def policy_judge_eligibility(req: PolicyJudgeRequest) -> PolicyJudgeResult
 async def policy_search_notices(req: PolicySearchRequest) -> common.ToolResult[PolicySearchData]:
     """공고 목록 조회·공고문 원문 검색 (명세 docs/tools/policy_search_notices.md).
 
-    원문 검색은 질문 1개를 OpenAI로 임베딩한다(유료, 질문 1개에 1원 미만).
+    원문 검색은 질문 1개를 Gemini로 임베딩한다(유료, 질문 1개에 1원 미만).
     """
     if req.operation is NoticeSearchOperation.LIST_NOTICES:
         raise BadRequestError("공고 목록 조회는 아직 지원하지 않습니다.")  # ai #54
 
     try:
-        embedder = make_embedder(EmbeddingProvider.OPENAI)
+        embedder = make_embedder()
     except RuntimeError as e:
         raise ExternalAPIError("공고문 검색 설정이 없습니다.") from e
     async with get_sessionmaker()() as session:

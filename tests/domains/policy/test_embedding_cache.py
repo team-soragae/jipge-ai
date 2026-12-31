@@ -18,8 +18,8 @@ from app.domains.policy.chunking import CHUNK_VERSION
 
 def _meta(count: int) -> CacheMeta:
     return CacheMeta(
-        provider="openai",
-        model="text-embedding-3-small",
+        provider="gemini",
+        model="gemini-embedding-001",
         chunk_version=CHUNK_VERSION,
         chunk_count=count,
         total_tokens=10,
@@ -34,7 +34,7 @@ def _row(i: int) -> CachedChunk:
 
 
 def test_cache_path_is_split_by_chunk_version(tmp_path: Path) -> None:
-    assert cache_path("gemini-paid", tmp_path) == tmp_path / CHUNK_VERSION / "gemini-paid.jsonl"
+    assert cache_path("gemini", tmp_path) == tmp_path / CHUNK_VERSION / "gemini.jsonl"
 
 
 def test_chunk_key_is_zero_padded() -> None:
@@ -42,7 +42,7 @@ def test_chunk_key_is_zero_padded() -> None:
 
 
 def test_write_and_read_round_trip(tmp_path: Path) -> None:
-    path = tmp_path / "v1" / "openai.jsonl"
+    path = tmp_path / "v1" / "gemini.jsonl"
     rows = [_row(0), _row(1)]
     write_cache(path, _meta(2), rows)
     meta, got = read_cache(path)
@@ -51,7 +51,7 @@ def test_write_and_read_round_trip(tmp_path: Path) -> None:
 
 
 def test_read_rejects_count_mismatch(tmp_path: Path) -> None:
-    path = tmp_path / "openai.jsonl"
+    path = tmp_path / "gemini.jsonl"
     write_cache(path, _meta(3), [_row(0)])
     with pytest.raises(ValueError, match="청크 수"):
         read_cache(path)
