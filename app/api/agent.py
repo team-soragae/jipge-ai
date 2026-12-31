@@ -7,6 +7,7 @@ Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 회원 JWT
 
 import asyncio
 import logging
+import time
 from collections.abc import AsyncIterator, Callable
 from typing import Annotated, Any, Literal
 
@@ -27,6 +28,7 @@ from app.agent.follow_up import (
 )
 from app.agent.intent import TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm, require_intent_key_in_prod
+from app.agent.llm_log import start_llm_log
 from app.agent.result_text import (
     ask_missing,
     describe_result,
@@ -35,6 +37,7 @@ from app.agent.result_text import (
 )
 from app.agent.start_conditions import StartConditions
 from app.agent.tool_runner import run_tool, today_kst
+from app.agent.trace import TurnTrace
 from app.api.auth import client_ip, owner_of, require_event_owner, user_cookies
 from app.api.streams import publish_event, read_events, start_events, wait_for_events
 from app.clients import spring
@@ -136,19 +139,24 @@ async def _answer_message(
     text: str,
     components: list[dict[str, Any]],
     results: list[dict[str, Any]],
+    trace: TurnTrace,
 ) -> tuple[str, dict[str, Any]]:
     """질문의 의도대로 Tool을 실행해 card를 보내고, (답변, 저장할 state)를 돌려준다.
 
-    보낸 card와 결과는 components·results에 넣는다. 도중에 실패해도 실패 보고에 남기 위해서다.
+    보낸 card와 결과는 components·results에, 실행 기록은 trace에 넣는다. 도중에 실패해도
+    실패 보고에 남기 위해서다.
     """
     saved_state = turn["state"]
+    trace.stage = "INTENT"
     intent = await extract_intent(text, get_intent_llm())
+    trace.intent = trace.final_intent = intent
+    trace.stage = "ANSWER"
     if follows_region_card(turn.get("recentMessages")):
         question = ask_if_change(text, intent)
         if question:
             return question, saved_state
         # 조건을 저장하기 전에 정한다. 작업이 없으면 조건도 저장하지 않는다
-        intent = continue_region(intent)
+        intent = trace.final_intent = continue_region(intent)
     # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
     state = update_state(saved_state, text, intent)
     handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
@@ -157,10 +165,12 @@ async def _answer_message(
     else:
         tool_name, build_card = handler
         run = None
+        trace.start_tool(tool_name)
         try:
             run = await run_tool(tool_name, state.get("conditions") or {}, today_kst())
         except JipgeError as error:
             # 조건을 고치면 되는 오류는 안내하고 정상으로 끝낸다. 나머지는 턴 실패다
+            trace.fail_tool(error)
             answer = explain_error(error)
             if answer is None:
                 raise
@@ -169,6 +179,7 @@ async def _answer_message(
             state = update_state(saved_state, text, intent)
         if run and run.called:
             component = _card_event(build_card(run.result))
+            trace.finish_tool(run, component["resultId"])
             await publish_event(key, "card", component)
             components.append(component)
             results.append(
@@ -181,6 +192,7 @@ async def _answer_message(
             )
             answer = describe_result(tool_name, run.result)
         elif run:
+            trace.finish_tool(run, None)
             # Tool을 부르지 않았으니 카드도 저장할 결과도 없다(공통 계약 7.4절)
             answer = ask_missing(run.result["missing_fields"])
     unused_rent = explain_unused_rent(text, intent, state)
@@ -195,6 +207,7 @@ async def _report_failure(
     components: list[dict[str, Any]],
     results: list[dict[str, Any]],
     code: str = "AI_FAILED",
+    trace: dict[str, Any] | None = None,
 ) -> bool:
     """Spring에 턴 실패를 알리고, 저장됐는지 돌려준다. 보고가 실패해도 오류를 올리지 않는다."""
     try:
@@ -208,7 +221,7 @@ async def _report_failure(
                 "components": components,
                 # 이미 보낸 card의 결과. 없으면 card의 resultId가 null로 저장된다
                 "results": results,
-                "trace": {},
+                "trace": trace or {},
             },
         )
     except Exception:
@@ -217,16 +230,25 @@ async def _report_failure(
     return True
 
 
-async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> None:
+async def _run_turn(
+    key: str,
+    turn: dict[str, Any],
+    turn_input: TurnInput,
+    received_at: float | None = None,
+    first_event_ms: int | None = None,
+) -> None:
     """응답 뒤에 실행한다. card → token 조각들 → 완료 보고 → done.
 
     turn은 Spring 턴 접수 응답이다. done은 완료 보고가 성공한 뒤에 보낸다(저장이 끝나야
     화면이 상세 조회·핀을 켤 수 있다, 인터페이스 명세 4.3). 실패하면 실패 보고 뒤 error를 보낸다.
+    received_at(요청을 받은 시각)과 first_event_ms(첫 status까지 걸린 시간)는 처리 시간 기록에 쓴다.
     """
+    received_at = received_at or time.monotonic()
     components: list[dict[str, Any]] = []  # 이번 턴에 보낸 card. 완료·실패 보고에 넣는다
     # card가 가리키는 Tool 결과. 같은 보고에 넣어야 Spring이 card의 resultId를 연결한다
     # (backend TurnService resolveResultId: 없으면 null로 저장 → 상세 조회·핀 불가)
     results: list[dict[str, Any]] = []
+    trace = TurnTrace(state=turn["state"], llm_log=start_llm_log())
     limit = asyncio.timeout(TURN_TIMEOUT_SECONDS)
     try:
         async with limit:
@@ -237,12 +259,13 @@ async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> No
                 answer = describe_start(submitted)
             else:
                 answer, state = await _answer_message(
-                    key, turn, turn_input.text, components, results
+                    key, turn, turn_input.text, components, results, trace
                 )
             for piece in _split_tokens(answer):
                 await asyncio.sleep(TOKEN_DELAY_SECONDS)
                 await publish_event(key, "token", {"text": piece})
 
+        trace.stage = "SAVE"
         # 완료 보고는 제한에 넣지 않는다. 보고 도중에 끊으면 저장됐는데도 화면에 오류가 보일 수 있다
         report = {
             "assistantMessage": answer,
@@ -251,8 +274,12 @@ async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> No
             "supersedes": [],
             "baseStateVersion": turn["stateVersion"],
             "state": state,
-            "trace": {},
-            "timings": {},
+            "trace": trace.build(state_after=state),
+            "timings": {
+                "firstEventMs": first_event_ms,
+                # 저장하기 직전까지다. 저장이 끝난 시각은 이 보고에 담을 수 없다
+                "totalMs": round((time.monotonic() - received_at) * 1000),
+            },
         }
         completed = await spring.complete_turn(turn["turnId"], turn["turnToken"], report)
         await publish_event(
@@ -263,12 +290,12 @@ async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> No
                 "stateVersion": completed["stateVersion"],
             },
         )
-    except Exception:
+    except Exception as exc:
         code, detail = TIMEOUT_ERROR if limit.expired() else AI_FAILED_ERROR
         # 사용자 문장 원문은 로그에 남기지 않는다(common.md 6절)
         logger.exception("턴 실행 실패 code=%s", code)
         # 실패 보고가 실패해도 error 이벤트는 보낸다. 안 보내면 화면이 끝을 영영 못 받는다
-        saved = await _report_failure(turn, components, results, code)
+        saved = await _report_failure(turn, components, results, code, trace.build(error=exc))
         await publish_event(
             key,
             "error",
@@ -298,6 +325,7 @@ async def create_turn(
     나머지 이벤트(card → token 조각들 → done)는 응답 뒤에 _run_turn이 넣는다.
     status를 202 전에 넣어야 GET이 키 없음(404)을 받지 않는다. 첫 status 3초 이내(명세 4.2).
     """
+    received_at = time.monotonic()
     # 회원인지 비회원인지는 Spring이 정한다. 쿠키가 둘 다 없으면 401이 그대로 화면에 간다
     # jwt·비회원 ID·IP는 로그에 남기지 않는다(common.md 6절)
     jwt, guest_id = user_cookies(request)
@@ -334,7 +362,8 @@ async def create_turn(
         # 턴을 끝내지 않으면 실행 중으로 남아, 같은 대화의 새 질문이 한동안 409로 막힌다
         await _report_failure(turn, [], [])
         raise
-    background_tasks.add_task(_run_turn, key, turn, body.input)
+    first_event_ms = round((time.monotonic() - received_at) * 1000)
+    background_tasks.add_task(_run_turn, key, turn, body.input, received_at, first_event_ms)
     return response
 
 

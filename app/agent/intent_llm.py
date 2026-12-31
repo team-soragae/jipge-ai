@@ -5,15 +5,18 @@
 
 import asyncio
 import logging
+import time
 from functools import lru_cache
 from typing import Any
 
+from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.agent.intent import Intent, IntentLLM
+from app.agent.llm_log import classify_error, record_call
 from app.agent.prompts import INTENT_PROMPT
 from app.core.config import get_settings
 
@@ -32,14 +35,34 @@ class IntentLLMSettings(BaseSettings):
 
 
 def make_intent_llm(model: Runnable[Any, Any], timeout_seconds: float) -> IntentLLM:
-    """모델을 "문장 → Intent" 함수로 감싼다. 실패하면 예외를 낸다."""
+    """모델을 "문장 → Intent" 함수로 감싼다. 실패하면 예외를 낸다. 토큰과 시간을 기록한다."""
 
     async def call(text: str) -> Intent:
         messages = [("system", INTENT_PROMPT), ("human", text)]
-        result = await asyncio.wait_for(model.ainvoke(messages), timeout_seconds)
-        if not isinstance(result, Intent):  # 답이 비면 None이 온다
-            raise ValueError("LLM 답이 Intent 형식이 아니다")
-        return result
+        usage = UsageMetadataCallbackHandler()  # 호출마다 새로 만든다. 다시 쓰면 토큰이 합쳐진다
+        started = time.monotonic()
+        error_type = None
+        try:
+            result = await asyncio.wait_for(
+                model.ainvoke(messages, config={"callbacks": [usage]}), timeout_seconds
+            )
+            if not isinstance(result, Intent):  # 답이 비면 None이 온다
+                raise ValueError("LLM 답이 Intent 형식이 아니다")
+            return result
+        except asyncio.CancelledError:  # 턴 전체의 시간 제한에 걸렸다
+            error_type = "CANCELLED"
+            raise
+        except Exception as exc:
+            error_type = classify_error(exc)
+            raise
+        finally:
+            record_call(
+                operation="extract_intent",
+                model=INTENT_MODEL,
+                latency_ms=round((time.monotonic() - started) * 1000),
+                usage=next(iter(usage.usage_metadata.values()), None),
+                error_type=error_type,
+            )
 
     return call
 

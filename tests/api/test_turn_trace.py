@@ -1,0 +1,191 @@
+"""턴 trace가 보고에 들어가는지, 민감한 값이 없는지 확인한다 (Refs #33). LLM·Spring은 가짜다."""
+
+import json
+from typing import Any
+
+import pytest
+
+from app.agent import tool_runner
+from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
+from app.agent.trace import TurnTrace
+from app.api import agent
+from app.api.agent import MessageInput, OnboardingInput, _run_turn
+from app.schemas.tool_result import ToolResult
+from app.tools.mock_results import load_mock_result
+from app.tools.registry import get_tool
+
+STATE = {
+    "conditions": {
+        "work": {"address": "비밀역 7번 출구"},
+        "commute": {"maxMinutes": 40},
+        "budget": {"depositMaxKrw": 10_000_000, "monthlyRentMaxKrw": 600_000},
+        "housing": {"rentTypes": ["MONTHLY"]},
+        "income": {"householdMonthlyKrw": 3_123_456},
+        "asset": {"totalKrw": 98_765_432},
+    }
+}
+TEXT = "가족 몰래 알아보는 중인데 동네 추천해줘"
+PRIVATE = ["비밀역", "새직장역", "3123456", "4567890", "98765432", "몰래"]
+
+
+def slot(path: SlotPath, value: str, scope: Scope = Scope.CONDITIONS) -> SlotItem:
+    return SlotItem(scope=scope, path=path, value=value, unit=Unit.NONE, period=Period.NONE)
+
+
+@pytest.fixture
+def reports(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any]]]:
+    """Spring에 보낸 완료·실패 보고 본문을 모은다."""
+    sent: dict[str, list[dict[str, Any]]] = {"complete": [], "fail": []}
+
+    class FakeHousingTool:
+        args_schema = get_tool("housing_recommend_regions").args_schema
+
+        async def ainvoke(self, tool_input: dict[str, Any]) -> ToolResult[Any]:
+            return ToolResult[Any](**load_mock_result("housing_recommend_regions"))
+
+    async def publish(*args: Any) -> None:
+        pass
+
+    async def complete(turn_id: str, turn_token: str, report: dict[str, Any]) -> dict[str, Any]:
+        sent["complete"].append(report)
+        return {"assistantMessageId": "m_1", "stateVersion": 2}
+
+    async def fail(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
+        sent["fail"].append(report)
+
+    monkeypatch.setattr(tool_runner, "get_tool", lambda name: FakeHousingTool())
+    monkeypatch.setattr(agent, "publish_event", publish)
+    monkeypatch.setattr(agent.spring, "complete_turn", complete)
+    monkeypatch.setattr(agent.spring, "fail_turn", fail)
+    monkeypatch.setattr(agent, "TOKEN_DELAY_SECONDS", 0)
+    return sent
+
+
+def use_llm(monkeypatch: pytest.MonkeyPatch, intent: Intent | None) -> None:
+    async def llm(text: str) -> Intent:
+        assert intent is not None
+        return intent
+
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm if intent else None)
+
+
+async def run(turn_input: Any = None, state: dict[str, Any] = STATE) -> None:
+    turn = {"turnId": "t_1", "turnToken": "x", "stateVersion": 1, "state": state}
+    await _run_turn("key", turn, turn_input or MessageInput(type="message", text=TEXT))
+
+
+@pytest.mark.anyio
+async def test_trace_describes_turn_without_private_values(reports, monkeypatch) -> None:
+    """무엇을 골라 실행했는지는 남고, 주소·소득·자산 값과 질문 원문은 남지 않는다."""
+    slots = [
+        slot(SlotPath.COMMUTE_MAXMINUTES, "50"),
+        slot(SlotPath.WORK_ADDRESS, "새직장역"),
+        slot(SlotPath.INCOME_HOUSEHOLDMONTHLYKRW, "4567890", Scope.WHAT_IF),
+        slot(SlotPath.REGION_SIGUNGUCODES, "서울"),  # 구 이름이 아니라 버린다
+    ]
+    use_llm(monkeypatch, Intent(task=TaskName.RECOMMEND_REGIONS, slots=slots))
+
+    await run()
+
+    [report] = reports["complete"]
+    trace = report["trace"]
+    assert trace["llm"] == {
+        "source": "llm",
+        "fallbackReason": None,
+        "task": "RECOMMEND_REGIONS",
+        "slots": [
+            {"scope": "conditions", "path": "commute.maxMinutes", "value": 50},
+            {"scope": "conditions", "path": "work.address", "masked": True},
+            {"scope": "whatIf", "path": "income.householdMonthlyKrw", "masked": True},
+        ],
+        "droppedPaths": ["conditions.region.sigunguCodes"],
+    }
+    assert trace["conditionsAfter"] == {
+        "commute.maxMinutes": 50,
+        "budget.depositMaxKrw": 10_000_000,
+        "budget.monthlyRentMaxKrw": 600_000,
+        "housing.rentTypes": ["MONTHLY"],
+    }
+    assert trace["maskedPathsAfter"] == [
+        "asset.totalKrw",
+        "income.householdMonthlyKrw",
+        "work.address",
+    ]
+    assert trace["maskedPathsChanged"] == ["work.address"]
+    assert (trace["tool"]["name"], trace["tool"]["called"]) == ("housing_recommend_regions", True)
+    assert trace["tool"]["resultId"] == report["components"][0]["resultId"]
+    assert trace["failedStage"] is None
+    saved = json.dumps(trace, ensure_ascii=False)
+    assert [word for word in PRIVATE if word in saved] == []
+    assert report["timings"]["totalMs"] >= 0
+
+
+@pytest.mark.anyio
+async def test_trace_records_keyword_fallback(reports, monkeypatch) -> None:
+    """LLM 대신 키워드로 분류했으면 이유가 남는다."""
+    use_llm(monkeypatch, None)
+
+    await run()
+
+    llm = reports["complete"][0]["trace"]["llm"]
+    assert (llm["source"], llm["fallbackReason"]) == ("keyword", "NO_KEY")
+
+
+@pytest.mark.anyio
+async def test_trace_records_missing_conditions(reports, monkeypatch) -> None:
+    """조건이 부족해 Tool을 부르지 않았으면 무엇이 부족했는지 남긴다."""
+    use_llm(monkeypatch, None)
+
+    await run(state={})
+
+    tool = reports["complete"][0]["trace"]["tool"]
+    assert (tool["called"], tool["status"], tool["resultId"]) == (False, "NEED_MORE_INFO", None)
+    assert "conditions.work.address" in tool["missing"]
+
+
+@pytest.mark.anyio
+async def test_failed_turn_keeps_trace_without_message(reports, monkeypatch) -> None:
+    """실패한 단계와 오류 종류만 남긴다. 오류 문구에는 사용자가 말한 값이 섞일 수 있다."""
+    use_llm(monkeypatch, None)
+
+    async def broken(*args: Any) -> None:
+        raise RuntimeError("비밀역을 찾지 못함")
+
+    monkeypatch.setattr(agent, "run_tool", broken)
+
+    await run()
+
+    trace = reports["fail"][0]["trace"]
+    assert (trace["failedStage"], trace["errorType"]) == ("TOOL", "RuntimeError")
+    assert trace["tool"]["name"] == "housing_recommend_regions"
+    assert trace["conditionsAfter"] is None  # 실패한 턴은 조건을 저장하지 않는다
+    assert "비밀역" not in json.dumps(trace, ensure_ascii=False)
+
+
+@pytest.mark.anyio
+async def test_start_card_has_no_llm(reports) -> None:
+    """시작 카드 제출은 LLM도 Tool도 쓰지 않는다. 저장한 조건은 남긴다."""
+    card = {"type": "onboarding", "expectedStateVersion": 1}
+    card["conditions"] = {"budget": {"depositMaxKrw": 5_000_000}}
+
+    await run(OnboardingInput.model_validate(card), state={})
+
+    trace = reports["complete"][0]["trace"]
+    assert (trace["llm"], trace["tool"], trace["llmCalls"]) == (None, None, [])
+    assert trace["conditionsAfter"] == {"budget.depositMaxKrw": 5_000_000}
+
+
+@pytest.mark.anyio
+async def test_broken_trace_does_not_break_answer(reports, monkeypatch) -> None:
+    """기록을 만들다 실패해도 답변은 정상으로 끝난다."""
+    use_llm(monkeypatch, None)
+
+    def broken(self: TurnTrace, *args: Any) -> None:
+        raise KeyError("비밀역")
+
+    monkeypatch.setattr(TurnTrace, "_build", broken)
+
+    await run()
+
+    assert reports["fail"] == []
+    assert reports["complete"][0]["trace"] == {"v": 1, "traceError": "KeyError"}
