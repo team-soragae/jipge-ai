@@ -39,7 +39,10 @@ ISSUED_DATE_WARNING_MONTHS = 1  # 발급 1개월 초과면 경고 (D-20)
 
 
 def missing_required(fields: list[dict[str, Any]]) -> list[str]:
-    """비어 있는 필수 항목 key 목록. 소유자는 이름이 하나도 없으면 비어 있는 것으로 본다."""
+    """비어 있는 필수 항목 key 목록.
+
+    소유자는 이름이 하나도 없으면, 발급일은 날짜로 읽을 수 없으면 비어 있는 것으로 본다.
+    """
     by_key = {f.get("key"): f for f in fields}
     missing = []
     for key in REQUIRED_KEYS:
@@ -49,9 +52,19 @@ def missing_required(fields: list[dict[str, Any]]) -> list[str]:
             or item.get("status") == STATUS_EMPTY
             or item.get("value") in (None, "", [])
             or (key == "owners" and not any(e.get("holder") for e in item["value"]))
+            or (key == "issuedDate" and not _is_date(item["value"]))
         ):
             missing.append(key)
     return missing
+
+
+def _is_date(value: Any) -> bool:
+    """YYYY-MM-DD 날짜인지. 결과를 저장할 때 이 형식이 아니면 Spring이 거절한다."""
+    try:
+        # fromisoformat은 "20261215"도 받는다. 다시 글자로 바꿔 같은지까지 본다
+        return date.fromisoformat(value).isoformat() == value
+    except (TypeError, ValueError):
+        return False
 
 
 def _same_value(old: Any, new: Any) -> bool:
