@@ -8,17 +8,17 @@ Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 사용자 
 import asyncio
 import logging
 from collections.abc import AsyncIterator, Callable
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from ulid import ULID
 
 from app.agent.cards import build_policy_card, build_region_card
-from app.agent.condition_text import add_condition_text
-from app.agent.conditions import drop_conditions, update_state
+from app.agent.condition_text import add_condition_text, describe_start
+from app.agent.conditions import apply_start_conditions, drop_conditions, update_state
 from app.agent.intent import TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm
 from app.agent.result_text import (
@@ -27,6 +27,7 @@ from app.agent.result_text import (
     explain_error,
     rejected_paths,
 )
+from app.agent.start_conditions import StartConditions
 from app.agent.tool_runner import run_tool, today_kst
 from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
 from app.clients import spring
@@ -48,15 +49,27 @@ class CamelModel(BaseModel):
 
 
 class MessageInput(CamelModel):
-    """일반 질문 입력. onboarding·action 입력은 아직 받지 않는다(API 명세 input 형식)."""
+    """일반 질문 입력."""
 
     type: Literal["message"]
     text: str
 
 
+class OnboardingInput(CamelModel):
+    """새 대화 시작 카드 제출(REQ-011). 버전이 다르면 Spring이 409를 준다."""
+
+    type: Literal["onboarding"]
+    conditions: StartConditions
+    expected_state_version: int
+
+
+# type 값으로 어느 입력인지 고른다. action 입력은 아직 받지 않는다(인터페이스 명세 3.2절)
+TurnInput = Annotated[MessageInput | OnboardingInput, Field(discriminator="type")]
+
+
 class CreateTurnRequest(CamelModel):
     client_message_id: str
-    input: MessageInput
+    input: TurnInput
 
 
 class CreateTurnResponse(CamelModel):
@@ -102,7 +115,57 @@ def _split_tokens(text: str) -> list[str]:
     return [word + " " for word in words[:-1]] + [words[-1]]
 
 
-async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
+async def _answer_message(
+    key: str,
+    saved_state: dict[str, Any],
+    text: str,
+    components: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+) -> tuple[str, dict[str, Any]]:
+    """질문의 의도대로 Tool을 실행해 card를 보내고, (답변, 저장할 state)를 돌려준다.
+
+    보낸 card와 결과는 components·results에 넣는다. 도중에 실패해도 실패 보고에 남기 위해서다.
+    """
+    intent = await extract_intent(text, get_intent_llm())
+    # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
+    state = update_state(saved_state, text, intent)
+    handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
+    if handler is None:
+        answer = UNSUPPORTED_TEXT
+    else:
+        tool_name, build_card = handler
+        run = None
+        try:
+            run = await run_tool(tool_name, state.get("conditions") or {}, today_kst())
+        except JipgeError as error:
+            # 조건을 고치면 되는 오류는 안내하고 정상으로 끝낸다. 나머지는 턴 실패다
+            answer = explain_error(error)
+            if answer is None:
+                raise
+            # 받지 못한 조건만 빼고 저장한다. "반영했어요"라고 말하지도 않는다
+            intent = drop_conditions(intent, rejected_paths(error))
+            state = update_state(saved_state, text, intent)
+        if run and run.called:
+            component = _card_event(build_card(run.result))
+            await publish_event(key, "card", component)
+            components.append(component)
+            results.append(
+                {
+                    "resultId": component["resultId"],
+                    "tool": RESULT_TOOL_NAMES[tool_name],
+                    "input": run.saved_input,
+                    "output": run.result,
+                }
+            )
+            answer = describe_result(tool_name, run.result)
+        elif run:
+            # Tool을 부르지 않았으니 카드도 저장할 결과도 없다(공통 계약 7.4절)
+            answer = ask_missing(run.result["missing_fields"])
+    answer = add_condition_text(answer, saved_state, text, intent)
+    return answer, state
+
+
+async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> None:
     """응답 뒤에 실행한다. card → token 조각들 → 완료 보고 → done.
 
     turn은 Spring 턴 접수 응답이다. done은 완료 보고가 성공한 뒤에 보낸다(저장이 끝나야
@@ -113,42 +176,15 @@ async def _run_turn(key: str, turn: dict[str, Any], text: str) -> None:
     # (backend TurnService resolveResultId: 없으면 null로 저장 → 상세 조회·핀 불가)
     results: list[dict[str, Any]] = []
     try:
-        intent = await extract_intent(text, get_intent_llm())
-        # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
-        state = update_state(turn["state"], text, intent)
-        handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
-        if handler is None:
-            answer = UNSUPPORTED_TEXT
+        if isinstance(turn_input, OnboardingInput):
+            # 카드 값은 이미 검사했다. 문장이 없으니 LLM도 부르지 않는다
+            submitted = turn_input.conditions.to_paths()
+            state = apply_start_conditions(turn["state"], submitted)
+            answer = describe_start(submitted)
         else:
-            tool_name, build_card = handler
-            run = None
-            try:
-                run = await run_tool(tool_name, state.get("conditions") or {}, today_kst())
-            except JipgeError as error:
-                # 조건을 고치면 되는 오류는 안내하고 정상으로 끝낸다. 나머지는 턴 실패다
-                answer = explain_error(error)
-                if answer is None:
-                    raise
-                # 받지 못한 조건만 빼고 저장한다. "반영했어요"라고 말하지도 않는다
-                intent = drop_conditions(intent, rejected_paths(error))
-                state = update_state(turn["state"], text, intent)
-            if run and run.called:
-                component = _card_event(build_card(run.result))
-                await publish_event(key, "card", component)
-                components.append(component)
-                results.append(
-                    {
-                        "resultId": component["resultId"],
-                        "tool": RESULT_TOOL_NAMES[tool_name],
-                        "input": run.saved_input,
-                        "output": run.result,
-                    }
-                )
-                answer = describe_result(tool_name, run.result)
-            elif run:
-                # Tool을 부르지 않았으니 카드도 저장할 결과도 없다(공통 계약 7.4절)
-                answer = ask_missing(run.result["missing_fields"])
-        answer = add_condition_text(answer, turn["state"], text, intent)
+            answer, state = await _answer_message(
+                key, turn["state"], turn_input.text, components, results
+            )
         for piece in _split_tokens(answer):
             await asyncio.sleep(TOKEN_DELAY_SECONDS)
             await publish_event(key, "token", {"text": piece})
@@ -225,16 +261,16 @@ async def create_turn(
     # jwt는 로그에 남기지 않는다(common.md 6절)
     jwt = request.cookies.get(spring.get_spring_settings().session_cookie_name)
     # turnId는 Spring이 만든다(테이블 정의서 128행). input은 camelCase dict로 보낸다
-    turn = await spring.accept_turn(
-        conversation_id, body.client_message_id, body.input.model_dump(by_alias=True), jwt
-    )
+    # 보내지 않은 항목은 뺀다. null(지움)과 구분하기 위해서다
+    input_ = body.input.model_dump(by_alias=True, exclude_unset=True)
+    turn = await spring.accept_turn(conversation_id, body.client_message_id, input_, jwt)
     turn_id = turn["turnId"]
     key = TURN_EVENTS_KEY.format(turn_id=turn_id)
 
     await publish_event(key, "status", {"phase": "STARTED", "message": "답변을 준비하고 있어요"})
     await get_valkey().expire(key, EVENTS_TTL_SECONDS)
     # TODO: 120초 강제 종료·재시작 실패 처리는 Task Manager(ai#20)에서 한다
-    background_tasks.add_task(_run_turn, key, turn, body.input.text)
+    background_tasks.add_task(_run_turn, key, turn, body.input)
 
     return CreateTurnResponse(turn_id=turn_id, events_url=f"/ai/v1/turns/{turn_id}/events")
 
