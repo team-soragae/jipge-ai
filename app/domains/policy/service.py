@@ -22,13 +22,17 @@ from app.domains.policy.rules import load_rule_set
 from app.domains.policy.schemas import (
     NoticePassage,
     NoticeSearchOperation,
+    NoticeSeverity,
     PolicyConditions,
+    PolicyJudgeOutcome,
     PolicyJudgeRequest,
     PolicyJudgeResult,
     PolicySearchData,
     PolicySearchRequest,
     ResultBasis,
+    ToolWarning,
 )
+from app.domains.policy.what_if import apply_overrides, attach_changes
 from app.schemas import tool_result as common
 
 logger = logging.getLogger(__name__)
@@ -37,6 +41,14 @@ logger = logging.getLogger(__name__)
 NO_PASSAGE_CODE = "POLICY_NO_SUPPORTING_PASSAGE"
 NO_ACTIVE_NOTICE_CODE = "POLICY_NO_ACTIVE_NOTICE"
 PREVIOUS_NOTICE_CODE = "POLICY_USING_PREVIOUS_NOTICE"
+
+# What-if 결과 안내 (ai #55, REQ-037). 카드가 실제 조건 결과로 오해하지 않게 한다
+WHAT_IF_WARNING = ToolWarning(
+    code="POLICY_WHAT_IF_RESULT",
+    severity=NoticeSeverity.INFO,
+    message_key="policy.what_if_result",
+    safe_message="가정한 조건으로 다시 판정한 결과예요. 저장된 조건은 바뀌지 않았어요.",
+)
 
 
 class InvalidDistrictCodeError(BadRequestError):
@@ -50,9 +62,6 @@ async def policy_judge_eligibility(req: PolicyJudgeRequest) -> PolicyJudgeResult
 
     DB·외부 API·LLM을 쓰지 않는다. 같은 입력·기준일·규칙 버전이면 결과가 같다.
     """
-    if req.overrides is not None:
-        raise BadRequestError("What-if 판정은 아직 지원하지 않습니다.")
-
     ctx = req.execution_context
     try:
         rule_set = load_rule_set(ctx.rule_version)
@@ -62,17 +71,33 @@ async def policy_judge_eligibility(req: PolicyJudgeRequest) -> PolicyJudgeResult
     conditions = PolicyConditions(
         **{name: getattr(req, name) for name in PolicyConditions.model_fields}
     )
-    outcome = judge_eligibility(
-        conditions,
-        evaluation_date=ctx.evaluation_date,
-        policy_ids=req.policy_ids,
-        rule_set=rule_set,
-    )
+
+    def judge(c: PolicyConditions) -> PolicyJudgeOutcome:
+        return judge_eligibility(
+            c,
+            evaluation_date=ctx.evaluation_date,
+            policy_ids=req.policy_ids,
+            rule_set=rule_set,
+        )
+
+    warnings: list[ToolWarning] = []
+    if req.overrides is None:
+        outcome = judge(conditions)
+    else:
+        # What-if (ai #55): 가정 조건으로 다시 판정하고 원래 결과와의 차이를 붙인다
+        what_if = apply_overrides(conditions, req.overrides)
+        outcome = attach_changes(judge(what_if), judge(conditions))
+        warnings.append(WHAT_IF_WARNING)
+        logger.info(
+            "policy_judge what_if paths=%s policies=%d",
+            sorted(req.overrides),
+            len(outcome.data.policies),
+        )
     return PolicyJudgeResult(
         status=outcome.status,
         data=outcome.data,
         missing_fields=outcome.missing_fields,
-        warnings=[],
+        warnings=warnings,
         assumptions=outcome.assumptions,
         basis=ResultBasis(
             evaluation_date=outcome.evaluation_date,
