@@ -13,12 +13,25 @@ from app.clients.valkey import get_valkey
 
 EVENTS_TTL_SECONDS = 600  # 재연결 대비 보관 10분 (인터페이스 명세 4.4)
 XREAD_BLOCK_MS = 3000  # 새 이벤트를 기다리는 시간. 클라이언트 socket_timeout(5초)보다 짧아야 한다
+OWNER_KEY = "{key}:owner"  # 이 이벤트를 만든 사용자. 구독할 때 본인인지 확인한다
+OWNER_TTL_SECONDS = EVENTS_TTL_SECONDS + 60  # Stream보다 먼저 사라지지 않게 조금 더 둔다
 END_EVENTS = {"done", "error"}  # 이 이벤트를 보내면 스트림을 닫는다
 
 
 async def publish_event(key: str, event: str, data: dict[str, Any]) -> None:
     """이벤트 하나를 Stream에 넣는다."""
     await get_valkey().xadd(key, {"event": event, "data": json.dumps(data, ensure_ascii=False)})
+
+
+async def start_events(key: str, owner: str, status: dict[str, Any]) -> None:
+    """Stream을 만든다. 만든 사용자를 먼저 저장하고 첫 status를 넣는다.
+
+    사용자 저장이 실패하면 Stream도 만들지 않는다. 주인을 모르는 이벤트가 생기지 않게 한다.
+    """
+    valkey = get_valkey()
+    await valkey.set(OWNER_KEY.format(key=key), owner, ex=OWNER_TTL_SECONDS)
+    await publish_event(key, "status", status)
+    await valkey.expire(key, EVENTS_TTL_SECONDS)
 
 
 async def read_events(key: str, last_event_id: str | None) -> AsyncIterator[ServerSentEvent]:
