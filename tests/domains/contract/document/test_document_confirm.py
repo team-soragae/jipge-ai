@@ -292,6 +292,62 @@ def test_analyze_sends_confirmed_values(client, url, monkeypatch):
     assert "홍길동" not in json.dumps(report, ensure_ascii=False)
 
 
+@pytest.fixture
+def reports(monkeypatch: pytest.MonkeyPatch, url) -> list[dict[str, Any]]:
+    """Spring에 보낸 실행 완료 보고를 모은다."""
+    sent: list[dict[str, Any]] = []
+
+    async def complete_run(report: dict[str, Any], run_token: str) -> dict[str, Any]:
+        sent.append(report)
+        return {"resultIds": [report["results"][0]["resultId"]]}
+
+    monkeypatch.setattr(service.spring, "complete_run", complete_run)
+    return sent
+
+
+def test_analyze_from_chat_sends_result_card(client, url, reports):
+    """대화에서 누르면 입력 카드 ID와, 저장할 결과를 가리키는 카드를 함께 보낸다(설계서 9.4절)."""
+    body = {"conversationId": "conv_1", "inputComponentId": "cmp_input"}
+
+    client.post(f"{url}/analyze", json=body)
+
+    (report,) = reports
+    assert report["conversationId"] == "conv_1"
+    assert report["inputComponentId"] == "cmp_input"
+    (card,) = report["components"]
+    # Spring CardPayload의 필드와 길이 제한
+    assert set(card) == {
+        "componentId",
+        "resultId",
+        "type",
+        "schemaVersion",
+        "props",
+        "fallbackText",
+    }
+    assert card["type"] == "RiskReportCard"
+    assert card["resultId"] == report["results"][0]["resultId"]
+    assert card["componentId"].startswith("cmp_") and len(card["componentId"]) == 30
+    assert 0 < len(card["fallbackText"]) <= 500
+    assert len(json.dumps(card["props"], ensure_ascii=False).encode()) < 64 * 1024
+    assert card["props"]["overallLevel"] == report["riskAnalysis"]["overallLevel"]
+
+
+def test_analyze_from_tab_sends_no_card(client, url, reports):
+    """위험분석 탭에서 누르면 붙일 메시지가 없다. 결과는 이력에만 남는다."""
+    client.post(f"{url}/analyze", json={})
+
+    (report,) = reports
+    assert "components" not in report
+    assert "inputComponentId" not in report
+
+
+def test_too_long_input_component_id_is_422_before_analysis(client, url, events):
+    response = client.post(f"{url}/analyze", json={"inputComponentId": "c" * 31})
+
+    assert response.status_code == 422
+    assert events == []
+
+
 def test_values_are_removed_after_analysis(client, url, valkey):
     client.post(f"{url}/analyze", json={})
 

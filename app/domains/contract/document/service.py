@@ -300,14 +300,26 @@ async def _run_analyze(
         analyzed = await analysis.analyze(document)
         # results[]와 riskAnalysis의 resultId가 같아야 한다. 다르면 Spring이 422
         result_id = f"res_{ULID()}"
+        # 분석 결과를 저장해 달라고 Spring에 보내는 보고
         report = {
+            # 분석을 시작한 회원
             "subject": accepted["subject"],
+            # 분석을 시작한 대화 ID. Spring이 입력 카드가 이 대화의 것인지 확인한다(탭이면 None)
             "conversationId": body.conversation_id,
+            # 보고서 전체(사용자가 보는 보고서는 이 안의 output)
             "results": [{"resultId": result_id, **analyzed.result}],
+            # 이력 목록용 요약
             "riskAnalysis": {"resultId": result_id, **analyzed.risk_analysis},
-            # 결과 카드(components)는 다음 PR에서 보낸다. 그때 화면이 준 inputComponentId도
-            # 함께 넘겨, 입력 카드가 딸린 메시지에 결과 카드를 붙인다(설계서 9.4절)
         }
+        # 대화에서 시작했으면 입력 카드가 있는 메시지에 결과 카드를 붙인다(설계서 9.4절)
+        # 붙일 수 없으면 Spring이 카드만 빼고 보고서와 이력은 저장한다
+        if body.input_component_id:
+            # 결과 카드를 붙일 위치: "분석 진행"을 누른 입력 카드 ID
+            report["inputComponentId"] = body.input_component_id
+            # 붙일 결과 카드(카드 번호, 보고서 번호, 카드 내용)
+            report["components"] = [
+                {"componentId": f"cmp_{ULID()}", "resultId": result_id, **analyzed.card}
+            ]
         completed = await spring.complete_run(report, accepted["runToken"])
         result_id = completed["resultIds"][0]
     except Exception as exc:
