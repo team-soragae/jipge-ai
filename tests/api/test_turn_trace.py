@@ -7,6 +7,7 @@ import pytest
 
 from app.agent import tool_runner
 from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
+from app.agent.llm_limit import LLMCallLimitError
 from app.agent.trace import TurnTrace
 from app.api import agent
 from app.api.agent import MessageInput, OnboardingInput, _run_turn
@@ -160,6 +161,31 @@ async def test_failed_turn_keeps_trace_without_message(reports, monkeypatch) -> 
     assert trace["tool"]["name"] == "housing_recommend_regions"
     assert trace["conditionsAfter"] is None  # 실패한 턴은 조건을 저장하지 않는다
     assert "비밀역" not in json.dumps(trace, ensure_ascii=False)
+
+
+@pytest.mark.anyio
+async def test_call_limit_fails_turn(reports, monkeypatch) -> None:
+    """하루 호출 상한에 걸리면 답하지 않고 턴을 실패로 끝낸다. Spring이 질문 횟수를 돌려준다."""
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    async def publish(key: str, event: str, data: dict[str, Any]) -> None:
+        events.append((event, data))
+
+    async def blocked(text: str) -> Intent:
+        raise LLMCallLimitError
+
+    monkeypatch.setattr(agent, "publish_event", publish)
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: blocked)
+
+    await run()
+
+    [(event, data)] = events
+    assert (event, data["code"], data["partial"]) == ("error", "UPSTREAM_UNAVAILABLE", False)
+    assert reports["complete"] == []
+    [report] = reports["fail"]
+    assert report["code"] == "UPSTREAM_UNAVAILABLE"
+    trace = report["trace"]
+    assert (trace["failedStage"], trace["errorType"]) == ("INTENT", "LLMCallLimitError")
 
 
 @pytest.mark.anyio

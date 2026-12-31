@@ -13,6 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agent.llm_limit import LLMCallBlockedError
 from app.agent.llm_log import classify_error, record_fallback
 
 logger = logging.getLogger(__name__)
@@ -243,12 +244,17 @@ def classify_task(text: str) -> TaskName | None:
 
 
 async def extract_intent(text: str, llm: IntentLLM | None) -> Intent:
-    """LLM으로 의도와 조건을 뽑는다. LLM이 없거나 실패하면 키워드로 의도만 고른다."""
+    """LLM으로 의도와 조건을 뽑는다. LLM이 없거나 실패하면 키워드로 의도만 고른다.
+
+    하루 호출 상한에 걸리면 LLMCallBlockedError를 그대로 올린다. 턴이 실패로 끝난다.
+    """
     if llm is None:
         record_fallback("NO_KEY")
         return Intent(task=classify_task(text), slots=[])
     try:
         return await llm(text)
+    except LLMCallBlockedError:
+        raise  # 비용 때문에 막은 것이라 키워드로 바꿔 이어 가지 않는다
     # 네트워크 오류·시간 초과·응답 검증 실패를 모두 키워드로 대신하므로 넓게 잡는다
     except Exception as exc:
         # 예외 종류만 남긴다. 메시지에는 사용자 문장이 들어갈 수 있다(common.md 6절)

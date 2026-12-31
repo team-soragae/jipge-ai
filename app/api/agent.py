@@ -28,6 +28,7 @@ from app.agent.follow_up import (
 )
 from app.agent.intent import TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm, require_intent_key_in_prod
+from app.agent.llm_limit import LLMCallBlockedError
 from app.agent.llm_log import start_llm_log
 from app.agent.result_text import (
     ask_missing,
@@ -107,6 +108,8 @@ TURN_TIMEOUT_SECONDS = 120.0
 # 턴이 실패했을 때 보내는 (code, 화면 문구). 인터페이스 명세 5.1 오류 표
 TIMEOUT_ERROR = ("TIMEOUT", "처리 시간이 길어져 작업을 멈췄어요. 다시 시도해주세요.")
 AI_FAILED_ERROR = ("AI_FAILED", "답변을 가져오지 못했습니다. 잠시 후 다시 시도해주세요.")
+# 하루 LLM 호출 상한에 걸렸을 때. 따로 정한 코드가 없어 "LLM 응답 없음"과 같은 코드를 쓴다
+UNAVAILABLE_ERROR = (UpstreamUnavailableError.code, UpstreamUnavailableError.message)
 UNSUPPORTED_TEXT = (
     "지금은 지역 추천과 지원정책 자격 확인을 도와드릴 수 있어요. "
     "등기부 분석은 위험분석 화면에서 등기부를 올리면 할 수 있어요."
@@ -291,7 +294,11 @@ async def _run_turn(
             },
         )
     except Exception as exc:
-        code, detail = TIMEOUT_ERROR if limit.expired() else AI_FAILED_ERROR
+        code, detail = AI_FAILED_ERROR
+        if limit.expired():
+            code, detail = TIMEOUT_ERROR
+        elif isinstance(exc, LLMCallBlockedError):
+            code, detail = UNAVAILABLE_ERROR
         # 사용자 문장 원문은 로그에 남기지 않는다(common.md 6절)
         logger.exception("턴 실행 실패 code=%s", code)
         # 실패 보고가 실패해도 error 이벤트는 보낸다. 안 보내면 화면이 끝을 영영 못 받는다
