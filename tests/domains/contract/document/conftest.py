@@ -9,9 +9,11 @@ from redis.exceptions import WatchError
 
 from app.domains.contract.building.building_resolver import STATUS_ERROR, ResolveResult
 from app.domains.contract.config import ContractSettings
-from app.domains.contract.document import crypto
+from app.domains.contract.document import crypto, service
 from app.domains.contract.document import router as document_router
+from app.domains.contract.document.registry_parser import Extraction
 from app.domains.contract.risk import analysis
+from app.tools.mock_results import load_mock_result
 
 TEST_KEY = Fernet.generate_key().decode()  # 테스트마다 새로 만든 키. 실제 키가 아니다
 
@@ -32,6 +34,16 @@ def no_building_ledger(monkeypatch: pytest.MonkeyPatch) -> None:
         return ResolveResult(status=STATUS_ERROR)
 
     monkeypatch.setattr(analysis, "resolve_building", unavailable)
+
+
+@pytest.fixture(autouse=True)
+def fake_extract(monkeypatch: pytest.MonkeyPatch) -> None:
+    """추출은 목업 값을 쓴다. PDF 읽기는 test_registry_pdf.py에서 따로 본다."""
+
+    async def extract(content: bytes, file_type: str) -> Extraction:
+        return Extraction(fields=load_mock_result("contract_registry_document")["fields"])
+
+    monkeypatch.setattr(service, "extract_fields", extract)
 
 
 class FakeValkey:

@@ -59,10 +59,10 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
     monkeypatch.setattr(tool_runner, "get_tool", fake_get_tool)
 
-    async def fake_subject(token: str | None) -> dict[str, str]:
+    async def fake_subject(request: Any) -> dict[str, str]:
         return SUBJECT
 
-    async def fake_accept(jwt: str | None) -> dict[str, Any]:
+    async def fake_accept(jwt: str | None, guest_id: str | None) -> dict[str, Any]:
         calls["accept"].append(jwt)
         return {"runToken": "run-token", "subject": SUBJECT}
 
@@ -80,7 +80,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         if event == "error":
             calls["errors"].append(data)
 
-    monkeypatch.setattr(runs, "subject_from_jwt", fake_subject)
+    monkeypatch.setattr(runs, "subject_from_request", fake_subject)
     monkeypatch.setattr(runs.spring, "accept_run", fake_accept)
     monkeypatch.setattr(runs.spring, "complete_run", fake_complete)
     monkeypatch.setattr(runs, "start_run", fake_start_run)
@@ -105,7 +105,7 @@ def test_run_returns_accepted_run_token_on_complete(client, calls) -> None:
 
 def test_run_is_not_started_when_spring_rejects(client, calls, monkeypatch) -> None:
     # 약관 동의 전 회원. Spring 오류가 같은 코드로 화면에 가고, 실행 이벤트는 만들지 않는다
-    async def rejected(jwt: str | None) -> dict[str, Any]:
+    async def rejected(jwt: str | None, guest_id: str | None) -> dict[str, Any]:
         raise spring.SpringError(403, "TERMS_REQUIRED", "약관 동의가 필요합니다")
 
     monkeypatch.setattr(runs.spring, "accept_run", rejected)
@@ -117,6 +117,39 @@ def test_run_is_not_started_when_spring_rejects(client, calls, monkeypatch) -> N
     assert response.json()["code"] == "TERMS_REQUIRED"
     assert calls["events"] == []
     assert calls["complete"] == []
+
+
+def test_guest_run_is_owned_by_guest_from_spring(client, calls, monkeypatch) -> None:
+    """실행 주인은 쿠키 값이 아니라 Spring이 확인한 비회원이다."""
+    guest = {"type": "GUEST", "id": "g_checked"}
+    seen: list[Any] = []
+
+    async def fake_accept(jwt: str | None, guest_id: str | None) -> dict[str, Any]:
+        seen.append((jwt, guest_id))
+        return {"runToken": "run-token", "subject": guest}
+
+    async def fake_start_run(message: str, owner: str) -> tuple[str, str]:
+        seen.append(owner)
+        return "run_test", "run:run_test:events"
+
+    monkeypatch.setattr(runs.spring, "accept_run", fake_accept)
+    monkeypatch.setattr(runs, "start_run", fake_start_run)
+    client.cookies.set(spring.get_spring_settings().guest_cookie_name, "g_cookie")
+
+    assert client.post(URL, json=BODY).status_code == 202
+    assert seen == [(None, "g_cookie"), "GUEST:g_checked"]
+    assert calls["complete"] == [(guest, "run-token")]
+
+
+def test_expired_guest_run_is_not_started(client, calls, monkeypatch) -> None:
+    async def rejected(jwt: str | None, guest_id: str | None) -> dict[str, Any]:
+        raise spring.SpringError(410, "GUEST_EXPIRED", "비회원 이용 시간이 끝났습니다")
+
+    monkeypatch.setattr(runs.spring, "accept_run", rejected)
+    response = client.post(URL, json=BODY)
+
+    assert (response.status_code, response.json()["code"]) == (410, "GUEST_EXPIRED")
+    assert calls["events"] == []
 
 
 # ---------------------------------------------------------------------------
