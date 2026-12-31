@@ -139,24 +139,32 @@ def test_cost_is_none_when_tokens_unknown() -> None:
     assert EmbeddingResult([], None, 0.15).cost_usd is None
 
 
-def test_settings_read_shared_google_api_key(monkeypatch) -> None:
+def test_settings_read_policy_google_api_key(monkeypatch) -> None:
     from app.domains.policy.config import PolicySettings
 
-    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("POLICY_GOOGLE_API_KEY", "test-key")
     settings = PolicySettings(_env_file=None)
     assert settings.google_api_key is not None
     assert settings.google_api_key.get_secret_value() == "test-key"
 
 
+def test_settings_ignore_old_shared_key(monkeypatch) -> None:
+    from app.domains.policy.config import PolicySettings
+
+    monkeypatch.delenv("POLICY_GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GOOGLE_API_KEY", "old-shared-key")
+    assert PolicySettings(_env_file=None).google_api_key is None
+
+
 def test_make_embedder_without_key_raises(monkeypatch) -> None:
     from app.domains.policy.config import PolicySettings
 
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("POLICY_GOOGLE_API_KEY", raising=False)
     monkeypatch.setattr(
         "app.domains.policy.config.get_policy_settings",
         lambda: PolicySettings(_env_file=None),
     )
-    with pytest.raises(RuntimeError, match="GOOGLE_API_KEY"):
+    with pytest.raises(RuntimeError, match="POLICY_GOOGLE_API_KEY"):
         make_embedder()
 
 
