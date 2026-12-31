@@ -104,7 +104,7 @@ async def upload_document(
         "ho": form.ho,
     }
     expires_at = await store.create(valkey, document_id, owner_id, upload_input)
-    run_id, key = await start_run("등기부를 읽고 있어요")
+    run_id, key = await start_run("등기부를 읽고 있어요", f"MEMBER:{owner_id}")
     background_tasks.add_task(
         extract_document, valkey, key, document_id, owner_id, content, file_type
     )
@@ -256,7 +256,7 @@ async def analyze_document(
 
     document = await store.update(valkey, document_id, owner_id, start)
     try:
-        run_id, key = await start_run("등기부를 분석하고 있어요")
+        run_id, key = await start_run("등기부를 분석하고 있어요", f"MEMBER:{owner_id}")
     except Exception:
         # 작업을 못 만들었으면 확인 단계로 되돌린다. 그대로 두면 다시 누를 수도 취소할 수도 없다
         document["status"] = store.STATUS_REVIEW

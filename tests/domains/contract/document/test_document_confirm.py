@@ -23,7 +23,7 @@ def events(monkeypatch: pytest.MonkeyPatch, valkey) -> list[str]:
     """실행 이벤트·Spring 저장을 가짜로 바꾸고, 시작한 작업과 보낸 이벤트 이름을 모은다."""
     sent: list[str] = []
 
-    async def fake_start_run(message: str) -> tuple[str, str]:
+    async def fake_start_run(message: str, owner: str) -> tuple[str, str]:
         sent.append("start")
         return "run_test", "run:run_test:events"
 
@@ -322,6 +322,26 @@ def test_failed_analysis_removes_values_and_hides_them_from_log(
     assert "홍길동" not in caplog.text
 
 
+def test_registry_events_belong_to_uploader(client, login, events, monkeypatch):
+    """업로드와 분석 진행 이벤트는 등기부를 올린 회원만 볼 수 있다(ai #137)."""
+    owners: list[str] = []
+
+    async def record_owner(message: str, owner: str) -> tuple[str, str]:
+        owners.append(owner)
+        return "run_test", "run:run_test:events"
+
+    monkeypatch.setattr(service, "start_run", record_owner)
+    login(client, "7")
+    uploaded = client.post(
+        "/ai/v1/documents",
+        files={"file": ("registry.pdf", b"%PDF-1.7\nsynthetic", "application/pdf")},
+        data={"address": "서울 마포구 월드컵로 999", "deposit": "300000000", **CODES},
+    )
+    client.post(f"/ai/v1/documents/{uploaded.json()['documentId']}/analyze", json={})
+
+    assert owners == ["MEMBER:7", "MEMBER:7"]
+
+
 def test_second_click_is_409(client, url, valkey, events, monkeypatch):
     """접수하는 사이 다른 요청이 먼저 분석을 시작했으면 두 번 분석하지 않는다."""
 
@@ -336,7 +356,7 @@ def test_second_click_is_409(client, url, valkey, events, monkeypatch):
 
 
 def test_document_can_be_analyzed_again_when_run_is_not_created(client, url, monkeypatch):
-    async def broken_start(message: str) -> tuple[str, str]:
+    async def broken_start(message: str, owner: str) -> tuple[str, str]:
         raise SpringError(503, "ANY", "작업을 만들지 못함")
 
     with monkeypatch.context() as patch:

@@ -28,7 +28,7 @@ def events(monkeypatch: pytest.MonkeyPatch, valkey) -> list[tuple[str, dict[str,
     """실행 이벤트·Spring 저장을 가짜로 바꾸고, 보낸 이벤트를 모은다."""
     sent: list[tuple[str, dict[str, Any]]] = []
 
-    async def fake_start_run(message: str) -> tuple[str, str]:
+    async def fake_start_run(message: str, owner: str) -> tuple[str, str]:
         return "run_test", "run:run_test:events"
 
     async def fake_publish_event(key: str, event: str, data: dict[str, Any]) -> None:
