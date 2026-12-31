@@ -6,13 +6,15 @@
 import asyncio
 import hashlib
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from langchain_core.runnables import RunnableLambda
 
+from app.agent import intent_llm
 from app.agent.intent import Intent, TaskName, extract_intent
-from app.agent.intent_llm import get_intent_llm, make_intent_llm
+from app.agent.intent_llm import get_intent_llm, make_intent_llm, require_intent_key_in_prod
 from app.agent.prompts import INTENT_PROMPT, INTENT_PROMPT_VERSION
 
 TEXT = "동네 추천해줘"
@@ -66,8 +68,32 @@ def test_get_intent_llm_needs_key(
     monkeypatch: pytest.MonkeyPatch, key: str, connected: bool
 ) -> None:
     """키가 없으면 None이다. 환경 변수가 .env보다 먼저라 실제 키는 쓰지 않는다."""
-    monkeypatch.setenv("GOOGLE_API_KEY", key)
+    monkeypatch.setenv("AGENT_GOOGLE_API_KEY", key)
     assert (get_intent_llm() is not None) == connected
+
+
+@pytest.mark.usefixtures("fresh_llm")
+def test_get_intent_llm_ignores_old_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """옛 공용 키만 있으면 연결하지 않는다. 도메인별 사용량이 섞이지 않게 한다."""
+    monkeypatch.setenv("GOOGLE_API_KEY", "fake-key")
+    monkeypatch.setenv("AGENT_GOOGLE_API_KEY", "")
+    assert get_intent_llm() is None
+
+
+def test_prod_requires_intent_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """운영에서 키가 없으면 앱 시작을 막는다."""
+    monkeypatch.setattr(intent_llm, "get_settings", lambda: SimpleNamespace(app_env="prod"))
+    monkeypatch.setenv("AGENT_GOOGLE_API_KEY", "")
+    with pytest.raises(RuntimeError, match="AGENT_GOOGLE_API_KEY"):
+        require_intent_key_in_prod()
+
+
+@pytest.mark.parametrize("app_env, key", [("prod", "fake-key"), ("local", "")])
+def test_intent_key_check_passes(monkeypatch: pytest.MonkeyPatch, app_env: str, key: str) -> None:
+    """운영에 키가 있거나, 운영이 아니면 막지 않는다."""
+    monkeypatch.setattr(intent_llm, "get_settings", lambda: SimpleNamespace(app_env=app_env))
+    monkeypatch.setenv("AGENT_GOOGLE_API_KEY", key)
+    require_intent_key_in_prod()  # 예외 없음
 
 
 @pytest.mark.anyio
