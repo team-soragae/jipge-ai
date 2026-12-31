@@ -216,11 +216,38 @@ async def test_run_turn_stops_after_time_limit(run_turn_calls, failures, monkeyp
     [report] = failures
     event, error = run_turn_calls["events"][-1]
     assert (event, error["code"], error["retryable"]) == ("error", "TIMEOUT", True)
+    assert error["partial"] is True  # 카드가 저장됐다
     assert error["detail"] == "처리 시간이 길어져 작업을 멈췄어요. 다시 시도해주세요."
     assert report["code"] == "TIMEOUT"
     assert [c["resultId"] for c in report["components"]] == [card["resultId"]]
     assert [r["resultId"] for r in report["results"]] == [card["resultId"]]
     assert run_turn_calls["complete"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "text, report_works",
+    [("동네 추천해줘", False), ("안녕", True)],
+    ids=["카드를-저장하지-못함", "카드가-없음"],
+)
+async def test_partial_is_false_when_no_card_is_saved(
+    run_turn_calls, monkeypatch, text: str, report_works: bool
+) -> None:
+    """partial은 카드를 보냈는지가 아니라 저장됐는지다. 보고가 실패하면 카드를 보냈어도 false다."""
+
+    async def broken(*args: Any) -> dict[str, Any]:
+        raise RuntimeError("Spring 장애")
+
+    monkeypatch.setattr(agent.spring, "complete_turn", broken)
+    if not report_works:
+        monkeypatch.setattr(agent.spring, "fail_turn", broken)
+
+    await run_message({**TURN, "state": READY_STATE}, text)
+
+    cards = [event for event, _ in run_turn_calls["events"] if event == "card"]
+    event, error = run_turn_calls["events"][-1]
+    assert len(cards) == (0 if report_works else 1)
+    assert (event, error["partial"]) == ("error", False)
 
 
 @pytest.mark.anyio

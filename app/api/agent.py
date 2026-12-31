@@ -192,8 +192,8 @@ async def _report_failure(
     components: list[dict[str, Any]],
     results: list[dict[str, Any]],
     code: str = "AI_FAILED",
-) -> None:
-    """Spring에 턴 실패를 알린다. 보고가 실패해도 오류를 올리지 않고 로그만 남긴다."""
+) -> bool:
+    """Spring에 턴 실패를 알리고, 저장됐는지 돌려준다. 보고가 실패해도 오류를 올리지 않는다."""
     try:
         await spring.fail_turn(
             turn["turnId"],
@@ -210,6 +210,8 @@ async def _report_failure(
         )
     except Exception:
         logger.exception("턴 실패 보고 실패")
+        return False
+    return True
 
 
 async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> None:
@@ -263,8 +265,7 @@ async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> No
         # 사용자 문장 원문은 로그에 남기지 않는다(common.md 6절)
         logger.exception("턴 실행 실패 code=%s", code)
         # 실패 보고가 실패해도 error 이벤트는 보낸다. 안 보내면 화면이 끝을 영영 못 받는다
-        await _report_failure(turn, components, results, code)
-        # TODO: 결과 저장을 붙이면 partial을 실패 보고 결과로 정한다(인터페이스 명세 4.3)
+        saved = await _report_failure(turn, components, results, code)
         await publish_event(
             key,
             "error",
@@ -272,7 +273,8 @@ async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> No
                 "code": code,
                 "detail": detail,
                 "retryable": True,
-                "partial": False,
+                # 카드를 보냈는지가 아니라 저장됐는지다(인터페이스 명세 4.3)
+                "partial": saved and bool(components),
             },
         )
 
