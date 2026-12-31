@@ -99,11 +99,6 @@ async def test_unknown_rule_version_is_bad_request() -> None:
         await policy_judge_eligibility(request(execution_context=ctx))
 
 
-async def test_what_if_overrides_not_supported_yet() -> None:
-    with pytest.raises(BadRequestError):
-        await policy_judge_eligibility(request(overrides={"conditions.lease.monthlyRentKrw": 1}))
-
-
 def test_execution_context_is_required() -> None:
     with pytest.raises(ValidationError):
         PolicyJudgeRequest.model_validate(BASE)

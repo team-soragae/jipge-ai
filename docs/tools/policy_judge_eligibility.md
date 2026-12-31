@@ -137,7 +137,7 @@ Tool 입력 필드는 snake_case, 값을 가져오는 state 경로는 camelCase�
 4. 중복 수혜는 조건 `DUPLICATE_BENEFIT`으로 3에 포함한다.
 5. 규칙 버전에 고정된 근거(문서명·공고번호·쪽수)를 조건마다 연결한다.
 6. `ELIGIBLE`인 월세 지원 정책에만 예상 지원액과 주거비 비교를 만든다.
-7. What-if이면 원래 결과와 `what_if_changes`를 만든다(ai #55, M1 범위 아님).
+7. What-if이면(`overrides`가 있으면) 원래 조건과 가정 조건을 각각 판정하고, 가정 결과를 돌려주면서 정책마다 원래 결과와의 차이를 `what_if_changes`에 넣는다(ai #55, 6.4절).
 
 버전:
 
@@ -174,7 +174,7 @@ Tool 입력 필드는 snake_case, 값을 가져오는 state 경로는 camelCase�
 | `notices` | `list[PolicyNotice]` | 예 | 안내 문구. 없으면 `[]` |
 | `apply` | `ApplyInfo` | 예 | 신청처·신청 상태 |
 | `rule_version` | `str` | 예 | 이 정책에 쓴 규칙 버전 |
-| `what_if_changes` | `list \| null` | 예 | What-if가 아니면 `null` |
+| `what_if_changes` | `list[WhatIfChange] \| null` | 예 | What-if가 아니면 `null`, 달라진 점이 없으면 `[]` (6.4절) |
 
 `ConditionResult`:
 
@@ -237,6 +237,28 @@ Tool 입력 필드는 snake_case, 값을 가져오는 state 경로는 camelCase�
 
 - `maintenance_fee_krw`가 `null`이면 비교하지 않고 `missing_fields`에 `conditions.lease.maintenanceFeeKrw`를 넣는다(정책정의서 7절 "추가 정보가 필요하면 비교하지 않는다").
 - 탭의 `compare_housing_cost`는 이 계산을 재사용하는 진입점이고, `HousingCostCompareCard`는 탭에서만 쓴다(공통 계약 7.3절).
+- 공공임대(SH 청년 매입임대·청년안심주택)와 대출 이자는 비교에 넣지 않는다(REQ-038, ai #56).
+
+### 6.4 What-if (`overrides`, ai #55)
+
+입력: `overrides`는 `{state 경로: 가정값}`이다. 경로는 4.1~4.4절의 state 경로(예: `conditions.income.householdMonthlyKrw`, `conditions.lease.sigunguCode`)만 쓸 수 있다. 값 `null`은 "모름"으로 가정한다.
+
+처리:
+
+- 원래 조건(요청)에 가정값만 덮어쓴 사본으로 다시 판정한다. 원래 조건·프로필·세션 state는 바꾸지 않는다(REQ-037, D-06).
+- `data`·`status`·`missing_fields`·`cost_comparisons`는 **가정 조건 기준**이다.
+- `warnings`에 `POLICY_WHAT_IF_RESULT`(INFO, "가정한 조건으로 다시 판정한 결과예요. 저장된 조건은 바뀌지 않았어요.")를 넣는다.
+
+`WhatIfChange` (원래 결과 → 가정 결과 차이 하나):
+
+| 필드 | 타입 | 설명 |
+| --- | --- | --- |
+| `kind` | enum | `ELIGIBILITY_STATUS`(정책 상태), `CONDITION_RESULT`(조건 결과), `MONTHLY_BENEFIT`(예상 월 지원액) |
+| `condition_id` | `ConditionId \| null` | `CONDITION_RESULT`일 때만 |
+| `before` | `str \| int \| null` | 원래 결과. 상태·조건은 enum 값, 월 지원액은 원(지원 대상이 아니면 `null`) |
+| `after` | `str \| int \| null` | 가정 결과 |
+
+- 판정 결과만 담고 입력 원값(소득·재산 등)은 담지 않는다(11절).
 
 ## 7. Card DTO
 
@@ -306,6 +328,9 @@ Tool 입력 필드는 snake_case, 값을 가져오는 state 경로는 camelCase�
 | --- | --- | --- | --- |
 | INPUT | `INVALID_INPUT` | 아니요 | 타입·범위·조합 오류 |
 | NOT_FOUND | `POLICY_RULE_NOT_FOUND` | 아니요 | 요청 정책 규칙 없음 |
+| INPUT | `POLICY_EMPTY_OVERRIDES` | 아니요 | What-if `overrides`가 빈 객체 |
+| INPUT | `POLICY_INVALID_OVERRIDE_PATH` | 아니요 | 가정할 수 없는 경로. `detail.paths`에 경로만 |
+| INPUT | `POLICY_INVALID_OVERRIDE_VALUE` | 아니요 | 가정값 타입·범위 오류. `detail.paths`에 경로만(값은 넣지 않음) |
 | INTERNAL | `INTERNAL_ERROR` | 아니요 | 예상하지 못한 오류 |
 
 - 부족 정보는 오류가 아니라 `NEED_MORE_INFO` 결과다.
@@ -449,9 +474,9 @@ M1 얇은 연결에서 판정 Tool 스텁은 아래 값을 그대로 반환한�
 - [ ] 정답 입력 기준 규칙 테스트 100%(설계서 7절 경계값)
 - [ ] FAIL/UNKNOWN/PASS 집계 경계
 - [ ] 동일 rule version의 근거 일치
-- [ ] What-if가 state를 변경하지 않음
+- [x] What-if가 state를 변경하지 않음 (`tests/domains/policy/test_what_if.py`)
 - [ ] 중복 수혜 규칙
-- [ ] 관리비 포함 주거비 계산
+- [x] 관리비 포함 주거비 계산 (`test_engine.py` case 25~27, `test_housing_cost.py`)
 - [ ] 소득·재산 원값 LLM·Card 제외
 - [ ] 판정에 영향 없는 필드를 `missing_fields`에 넣지 않음
 - [ ] SH 청년 매입임대·청년안심주택 추가(M1 이후)
@@ -462,3 +487,4 @@ M1 얇은 연결에서 판정 Tool 스텁은 아래 값을 그대로 반환한�
 | --- | --- | --- | --- |
 | 2026-12-17 | v0.1 | 기존 용현 명세를 v2.1 기준으로 재구성한 초안 | 소민 / - |
 | 2026-12-18 | v0.2 | 국토부·서울시 청년월세 기준으로 입력 필드(state 경로)·조건 ID·reason code·출력 모델·Card DTO·M1 목업 확정 제안. SH·안심주택은 M1 이후 | 용현 / - |
+| 2026-12-31 | v0.3 | What-if(6.4절: `overrides`, `WhatIfChange`, 경고·오류 코드) 추가(ai #55). 주거비 비교 범위(공공임대·대출 이자 제외) 명시(ai #56) | 용현 / - |
