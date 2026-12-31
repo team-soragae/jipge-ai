@@ -2,7 +2,7 @@
 
 턴을 접수하고(POST), 턴 이벤트를 SSE로 보낸다(GET). 이벤트는 Valkey Streams를 거친다.
 Gemini로 Task를 고르고(실패하면 키워드) 대화 조건으로 Tool을 실행해 카드를 보낸다.
-Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 사용자 JWT는 세션 쿠키에서 꺼내 넘긴다.
+Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 회원 JWT나 비회원 ID는 쿠키에서 꺼내 넘긴다.
 """
 
 import asyncio
@@ -35,9 +35,10 @@ from app.agent.result_text import (
 )
 from app.agent.start_conditions import StartConditions
 from app.agent.tool_runner import run_tool, today_kst
-from app.api.auth import owner_of, require_event_owner
-from app.api.streams import publish_event, read_events, start_events
+from app.api.auth import client_ip, owner_of, require_event_owner, user_cookies
+from app.api.streams import publish_event, read_events, start_events, wait_for_events
 from app.clients import spring
+from app.clients.jwks import UpstreamUnavailableError
 from app.core.exceptions import JipgeError
 
 router = APIRouter(tags=["agent"])
@@ -181,6 +182,28 @@ async def _answer_message(
     return answer, state
 
 
+async def _report_failure(
+    turn: dict[str, Any], components: list[dict[str, Any]], results: list[dict[str, Any]]
+) -> None:
+    """Spring에 턴 실패를 알린다. 보고가 실패해도 오류를 올리지 않고 로그만 남긴다."""
+    try:
+        await spring.fail_turn(
+            turn["turnId"],
+            turn["turnToken"],
+            {
+                "code": "AI_FAILED",
+                "retryable": True,
+                "partialText": None,
+                "components": components,
+                # 이미 보낸 card의 결과. 없으면 card의 resultId가 null로 저장된다
+                "results": results,
+                "trace": {},
+            },
+        )
+    except Exception:
+        logger.exception("턴 실패 보고 실패")
+
+
 async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> None:
     """응답 뒤에 실행한다. card → token 조각들 → 완료 보고 → done.
 
@@ -226,22 +249,7 @@ async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> No
         # 사용자 문장 원문은 로그에 남기지 않는다(common.md 6절)
         logger.exception("턴 실행 실패")
         # 실패 보고가 실패해도 error 이벤트는 보낸다. 안 보내면 화면이 끝을 영영 못 받는다
-        try:
-            await spring.fail_turn(
-                turn["turnId"],
-                turn["turnToken"],
-                {
-                    "code": "AI_FAILED",
-                    "retryable": True,
-                    "partialText": None,
-                    "components": components,
-                    # 이미 보낸 card의 결과. 없으면 card의 resultId가 null로 저장된다
-                    "results": results,
-                    "trace": {},
-                },
-            )
-        except Exception:
-            logger.exception("턴 실패 보고 실패")
+        await _report_failure(turn, components, results)
         # TODO: 결과 저장을 붙이면 partial을 실패 보고 결과로 정한다(인터페이스 명세 4.3)
         await publish_event(
             key,
@@ -271,26 +279,49 @@ async def create_turn(
     나머지 이벤트(card → token 조각들 → done)는 응답 뒤에 _run_turn이 넣는다.
     status를 202 전에 넣어야 GET이 키 없음(404)을 받지 않는다. 첫 status 3초 이내(명세 4.2).
     """
-    # 세션 쿠키의 JWT를 Bearer로 넘긴다. 없으면 None → Spring이 401을 주고 그대로 화면에 간다
-    # jwt는 로그에 남기지 않는다(common.md 6절)
-    jwt = request.cookies.get(spring.get_spring_settings().session_cookie_name)
+    # 회원인지 비회원인지는 Spring이 정한다. 쿠키가 둘 다 없으면 401이 그대로 화면에 간다
+    # jwt·비회원 ID·IP는 로그에 남기지 않는다(common.md 6절)
+    jwt, guest_id = user_cookies(request)
     # turnId는 Spring이 만든다(테이블 정의서 128행). input은 camelCase dict로 보낸다
     # 보내지 않은 항목은 뺀다. null(지움)과 구분하기 위해서다
     input_ = body.input.model_dump(by_alias=True, exclude_unset=True)
-    turn = await spring.accept_turn(conversation_id, body.client_message_id, input_, jwt)
+    turn = await spring.accept_turn(
+        conversation_id,
+        body.client_message_id,
+        input_,
+        jwt,
+        guest_id=guest_id,
+        client_ip=client_ip(request),
+    )
     turn_id = turn["turnId"]
     key = TURN_EVENTS_KEY.format(turn_id=turn_id)
+    response = CreateTurnResponse(turn_id=turn_id, events_url=f"/ai/v1/turns/{turn_id}/events")
+
+    # 같은 clientMessageId의 재전송이면 AI를 다시 실행하지 않는다(NFR-029). Spring은 재전송을
+    # 질문 횟수에 세지 않으므로, 실행하면 한도 없이 LLM을 부를 수 있다
+    # replayed가 없으면(backend#65 배포 전) 새 턴으로 본다
+    if turn.get("replayed", False):
+        if await wait_for_events(key):
+            return response
+        # 첫 요청이 이벤트를 만들기 전에 끊겼거나, 보관 시간(10분)이 지났다. 202를 주면 화면이
+        # 404만 받는다. 실행 중으로 남은 턴을 끝내 새 질문을 받게 한다(끝난 턴이면 Spring이 무시)
+        await _report_failure(turn, [], [])
+        raise UpstreamUnavailableError()
 
     first_status = {"phase": "STARTED", "message": "답변을 준비하고 있어요"}
-    await start_events(key, owner_of(turn["subject"]), first_status)
+    try:
+        await start_events(key, owner_of(turn["subject"]), first_status)
+    except Exception:
+        # 턴을 끝내지 않으면 실행 중으로 남아, 같은 대화의 새 질문이 한동안 409로 막힌다
+        await _report_failure(turn, [], [])
+        raise
     # TODO: 120초 강제 종료·재시작 실패 처리는 Task Manager(ai#20)에서 한다
     background_tasks.add_task(_run_turn, key, turn, body.input)
-
-    return CreateTurnResponse(turn_id=turn_id, events_url=f"/ai/v1/turns/{turn_id}/events")
+    return response
 
 
 async def require_turn_access(turn_id: str, request: Request) -> str:
-    """본인 턴인지 확인하고 이벤트 키를 돌려준다. 로그인 안 함 401, 없음 404, 남의 턴 403.
+    """본인 턴인지 확인하고 이벤트 키를 돌려준다. 쿠키 없음 401, 없음 404, 남의 턴 403.
 
     SSE 응답이 시작된 뒤에는 상태 코드를 바꿀 수 없다.
     그래서 엔드포인트보다 먼저 도는 의존성(Depends)에서 확인한다.

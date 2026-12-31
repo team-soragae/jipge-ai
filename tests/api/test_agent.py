@@ -19,6 +19,8 @@ from app.api.agent import (
     _run_turn,
     _split_tokens,
 )
+from app.clients import spring
+from app.clients.jwks import UpstreamUnavailableError
 from app.domains.housing.workplace import HousingAddressOutOfRangeError
 from app.schemas.tool_result import ToolResult
 from app.tools.mock_results import load_mock_result
@@ -593,7 +595,9 @@ def accepted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """턴 접수 API를 부를 수 있게 하고, Spring에 보낸 input을 모은다."""
     inputs: list[dict[str, Any]] = []
 
-    async def fake_accept(conversation_id: str, message_id: str, input_: dict, jwt: str | None):
+    async def fake_accept(
+        conversation_id: str, message_id: str, input_: dict, jwt: str | None, **guest: Any
+    ):
         inputs.append(input_)
         return {**TURN, "subject": {"type": "MEMBER", "id": "1"}}
 
@@ -644,3 +648,113 @@ def test_create_turn_rejects_invalid_start_card(client, accepted, conditions) ->
 
     assert post_turn(client, turn_input).status_code == 422
     assert accepted == []
+
+
+@pytest.mark.parametrize(
+    "headers, ip",
+    [
+        ({"X-Real-IP": "203.0.113.7", "X-Forwarded-For": "198.51.100.1"}, "203.0.113.7"),
+        ({"X-Forwarded-For": "198.51.100.1"}, "testclient"),
+    ],
+    ids=["Nginx", "직접-접속"],
+)
+def test_create_turn_passes_guest_to_spring(client, accepted, monkeypatch, headers, ip) -> None:
+    """비회원 ID와 IP를 넘긴다. 사용자가 꾸밀 수 있는 X-Forwarded-For는 쓰지 않는다."""
+    sent: list[Any] = []
+
+    async def fake_accept(*args: Any, guest_id: str | None, client_ip: str | None):
+        sent.append((args[3], guest_id, client_ip))
+        return {**TURN, "subject": {"type": "GUEST", "id": "g_1"}}
+
+    monkeypatch.setattr(agent.spring, "accept_turn", fake_accept)
+    client.cookies.set(spring.get_spring_settings().guest_cookie_name, "g_1")
+    client.headers.update(headers)
+
+    assert post_turn(client, {"type": "message", "text": "안녕"}).status_code == 202
+    assert sent == [(None, "g_1", ip)]
+
+
+@pytest.mark.parametrize(
+    "status, code, retry_after",
+    [(429, "QUOTA_EXCEEDED", "3600"), (410, "GUEST_EXPIRED", None)],
+)
+def test_guest_rejection_reaches_screen(
+    client, accepted, monkeypatch, status, code, retry_after
+) -> None:
+    """오류 코드와 다시 질문할 수 있는 시각(Retry-After)이 화면까지 간다."""
+
+    async def rejected(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise spring.SpringError(status, code, "안내 문구", retry_after)
+
+    monkeypatch.setattr(agent.spring, "accept_turn", rejected)
+    response = post_turn(client, {"type": "message", "text": "안녕"})
+
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    assert response.json()["message"] == "안내 문구"
+    assert response.headers.get("Retry-After") == retry_after
+
+
+@pytest.fixture
+def started(accepted, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """이벤트 시작과 AI 실행을 부른 순서대로 모은다. 재전송이면 이벤트가 있다고 본다."""
+    calls: list[str] = []
+
+    async def fake_start(*args: Any) -> None:
+        calls.append("start_events")
+
+    async def fake_run(*args: Any) -> None:
+        calls.append("run_turn")
+
+    async def events_exist(key: str) -> bool:
+        return True
+
+    monkeypatch.setattr(agent, "wait_for_events", events_exist)
+    monkeypatch.setattr(agent, "start_events", fake_start)
+    monkeypatch.setattr(agent, "_run_turn", fake_run)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "extra, expected",
+    [
+        ({"replayed": True}, []),
+        ({"replayed": False}, ["start_events", "run_turn"]),
+        ({}, ["start_events", "run_turn"]),
+    ],
+    ids=["재전송", "새-턴", "필드-없음"],
+)
+def test_replayed_turn_does_not_run_again(client, started, monkeypatch, extra, expected) -> None:
+    """재전송이면 AI를 다시 실행하지 않고 처음과 같은 202를 준다(NFR-029)."""
+
+    async def fake_accept(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {**TURN, "subject": {"type": "GUEST", "id": "g_1"}, **extra}
+
+    monkeypatch.setattr(agent.spring, "accept_turn", fake_accept)
+    response = post_turn(client, {"type": "message", "text": "안녕"})
+
+    assert response.status_code == 202
+    assert response.json() == {"turnId": "t_1", "eventsUrl": "/ai/v1/turns/t_1/events"}
+    assert started == expected
+
+
+@pytest.mark.parametrize("report_works", [True, False], ids=["보고-성공", "보고-실패"])
+def test_turn_is_failed_when_events_cannot_start(
+    client, started, monkeypatch, report_works
+) -> None:
+    """이벤트를 시작하지 못하면 턴을 실패로 끝내고 503을 준다. AI는 실행하지 않는다."""
+    failed: list[str] = []
+
+    async def broken_start(*args: Any) -> None:
+        raise UpstreamUnavailableError()
+
+    async def fake_fail(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
+        failed.append(turn_id)
+        if not report_works:
+            raise spring.SpringError(503, "UPSTREAM_UNAVAILABLE", "안내 문구")
+
+    monkeypatch.setattr(agent, "start_events", broken_start)
+    monkeypatch.setattr(agent.spring, "fail_turn", fake_fail)
+    response = post_turn(client, {"type": "message", "text": "안녕"})
+
+    assert (response.status_code, response.json()["code"]) == (503, "UPSTREAM_UNAVAILABLE")
+    assert (failed, started) == (["t_1"], [])
