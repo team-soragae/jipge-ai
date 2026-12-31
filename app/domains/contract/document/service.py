@@ -4,7 +4,7 @@
 저장·검사는 같은 폴더의 부품을 부른다.
 - upload.py   파일 크기·형식 검사
 - store.py    Valkey 임시 저장소(암호화, 1시간)
-- extract.py  추출(지금은 mock, #60에서 OCR)
+- extract.py  추출(글자가 든 PDF. 사진·스캔본 OCR은 아직 없음)
 - fields.py   필수 항목·발급일 검사, 저장할 값 거르기, 사용자가 고친 값 반영
 - ../risk/analysis.py  위험분석(건축물대장·시세·판정·보고서)
 
@@ -32,6 +32,7 @@ from app.domains.contract.document.fields import (
     keep_known_fields,
     missing_required,
 )
+from app.domains.contract.document.registry_parser import NotRegistryDocumentError
 from app.domains.contract.document.upload import read_upload
 from app.domains.contract.risk import analysis
 from app.domains.contract.schemas import (
@@ -119,19 +120,25 @@ async def extract_document(
 ) -> None:
     """응답 뒤에 실행한다. 추출 → 추출값 저장 → done.
 
-    추출에 실패하면 FAILED(OCR_FAILED)로 남긴다. 화면은 done을 받으면 GET으로 상태를 읽는다.
+    실패하면 이유와 함께 FAILED로 남긴다(등기부 아님 NOT_REGISTRY_DOCUMENT, 판독 실패 OCR_FAILED).
+    화면은 done을 받으면 GET으로 상태를 읽는다.
     원본(content)은 메모리에만 있고 이 함수가 끝나면 버려진다.
     [확인] 추출 실행의 done data 형식은 명세에 없다. 프론트 목업과 같이 빈 객체를 보낸다.
     """
     try:
+        failure_code = None
+        fields, warnings = [], []
         try:
+            extracted = await extract_fields(content, file_type)
             # 정해진 항목만 남긴다(판독 원문 등은 저장하지 않음)
-            fields = keep_known_fields(await extract_fields(content, file_type))
-            failed = False
+            fields, warnings = keep_known_fields(extracted.fields), extracted.warnings
+        except NotRegistryDocumentError:
+            logger.info("등기부가 아닌 문서 documentId=%s", document_id)
+            failure_code = store.FAILURE_NOT_REGISTRY
         except Exception as exc:
-            # OCR 오류 메시지에 판독한 글자가 섞일 수 있어 예외 종류만 남긴다(NFR-017)
+            # 오류 메시지에 판독한 글자가 섞일 수 있어 예외 종류만 남긴다(NFR-017)
             logger.error("등기부 추출 실패 documentId=%s error=%s", document_id, type(exc).__name__)
-            fields, failed = [], True
+            failure_code = store.FAILURE_OCR
 
         # 추출이 끝난 뒤에 읽는다. 추출(OCR)은 오래 걸려서 그 사이 취소됐을 수 있다
         # 이 시점에 저장된 상태는 아직 EXTRACTING이다(추출은 끝났지만 결과는 아래에서 저장)
@@ -140,11 +147,12 @@ async def extract_document(
         def save_result(document: dict[str, Any]) -> None:
             if document["status"] != store.STATUS_EXTRACTING:
                 raise DocumentNotEditableError()
-            if failed:
+            if failure_code:
                 document["status"] = store.STATUS_FAILED
-                document["failureCode"] = store.FAILURE_OCR
+                document["failureCode"] = failure_code
             else:
                 document["fields"] = fields
+                document["warnings"] = warnings
                 document["status"] = store.STATUS_REVIEW
 
         await store.update(valkey, document_id, owner_id, save_result)
@@ -292,14 +300,26 @@ async def _run_analyze(
         analyzed = await analysis.analyze(document)
         # results[]와 riskAnalysis의 resultId가 같아야 한다. 다르면 Spring이 422
         result_id = f"res_{ULID()}"
+        # 분석 결과를 저장해 달라고 Spring에 보내는 보고
         report = {
+            # 분석을 시작한 회원
             "subject": accepted["subject"],
+            # 분석을 시작한 대화 ID. Spring이 입력 카드가 이 대화의 것인지 확인한다(탭이면 None)
             "conversationId": body.conversation_id,
+            # 보고서 전체(사용자가 보는 보고서는 이 안의 output)
             "results": [{"resultId": result_id, **analyzed.result}],
+            # 이력 목록용 요약
             "riskAnalysis": {"resultId": result_id, **analyzed.risk_analysis},
-            # 결과 카드(components)는 다음 PR에서 보낸다. 그때 화면이 준 inputComponentId도
-            # 함께 넘겨, 입력 카드가 딸린 메시지에 결과 카드를 붙인다(설계서 9.4절)
         }
+        # 대화에서 시작했으면 입력 카드가 있는 메시지에 결과 카드를 붙인다(설계서 9.4절)
+        # 붙일 수 없으면 Spring이 카드만 빼고 보고서와 이력은 저장한다
+        if body.input_component_id:
+            # 결과 카드를 붙일 위치: "분석 진행"을 누른 입력 카드 ID
+            report["inputComponentId"] = body.input_component_id
+            # 붙일 결과 카드(카드 번호, 보고서 번호, 카드 내용)
+            report["components"] = [
+                {"componentId": f"cmp_{ULID()}", "resultId": result_id, **analyzed.card}
+            ]
         completed = await spring.complete_run(report, accepted["runToken"])
         result_id = completed["resultIds"][0]
     except Exception as exc:

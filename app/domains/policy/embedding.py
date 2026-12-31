@@ -1,7 +1,7 @@
 """공고문 임베딩. (ai #53, 담당: 용현)
 
-Gemini `gemini-embedding-001`을 1536차원으로 받는다. 팀 공용 키 `GOOGLE_API_KEY`를 쓰고,
-계약 도메인의 법령 임베딩과 같은 모델·차원이다(관리를 한곳으로 맞춤).
+Gemini `gemini-embedding-001`을 1536차원으로 받는다. 계약 도메인 법령 임베딩과 같은 모델·차원이다.
+키는 정책 전용 `POLICY_GOOGLE_API_KEY`다(도메인별 사용량을 나눠 보려고, #160).
 적재와 검색은 반드시 같은 모델을 써야 한다(모델을 바꾸면 전체를 다시 임베딩).
 
 유료 호출이므로 실행 전에 비용을 확인받는다. 단가: 1M 토큰당 $0.15 (유료 등급, 2026-12 확인)
@@ -158,12 +158,12 @@ def _gemini_tokens(resp: Any) -> int | None:
 
 
 def make_embedder() -> Embedder:
-    """환경 변수 GOOGLE_API_KEY로 실제 SDK 클라이언트를 만든다. 키가 없으면 RuntimeError."""
+    """환경 변수 POLICY_GOOGLE_API_KEY로 실제 SDK 클라이언트를 만든다. 키가 없으면 RuntimeError."""
     from app.domains.policy.config import get_policy_settings
 
     key = get_policy_settings().google_api_key
     if key is None:
-        raise RuntimeError(".env에 GOOGLE_API_KEY가 없다")
+        raise RuntimeError(".env에 POLICY_GOOGLE_API_KEY가 없다")
 
     from google import genai
 

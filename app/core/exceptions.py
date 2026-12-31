@@ -30,6 +30,7 @@ class JipgeError(Exception):
     def __init__(self, message: str | None = None, *, detail: Any = None) -> None:
         self.message = message or self.message
         self.detail = detail
+        self.headers: dict[str, str] = {}  # 응답에 함께 보낼 헤더 (예: Retry-After)
         super().__init__(self.message)
 
 
@@ -68,7 +69,9 @@ def _error_response(status_code: int, code: str, message: str, detail: Any = Non
 
 async def jipge_error_handler(_: Request, exc: JipgeError) -> JSONResponse:
     logger.warning("%s: %s", exc.code, exc.message)
-    return _error_response(exc.status_code, exc.code, exc.message, exc.detail)
+    response = _error_response(exc.status_code, exc.code, exc.message, exc.detail)
+    response.headers.update(exc.headers)
+    return response
 
 
 _HTTP_ERROR_CODES = {
