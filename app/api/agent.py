@@ -96,6 +96,11 @@ RESULT_TOOL_NAMES: dict[str, str] = {
     "housing_recommend_regions": "recommend_regions",
     "policy_judge_eligibility": "judge_eligibility",
 }
+# AI 작업(의도 추출 → Tool → 카드 → 문장)에 쓸 수 있는 시간(NFR-015, D-37)
+TURN_TIMEOUT_SECONDS = 120.0
+# 턴이 실패했을 때 보내는 (code, 화면 문구). 인터페이스 명세 5.1 오류 표
+TIMEOUT_ERROR = ("TIMEOUT", "처리 시간이 길어져 작업을 멈췄어요. 다시 시도해주세요.")
+AI_FAILED_ERROR = ("AI_FAILED", "답변을 가져오지 못했습니다. 잠시 후 다시 시도해주세요.")
 UNSUPPORTED_TEXT = (
     "지금은 지역 추천과 지원정책 자격 확인을 도와드릴 수 있어요. "
     "등기부 분석은 위험분석 화면에서 등기부를 올리면 할 수 있어요."
@@ -183,7 +188,10 @@ async def _answer_message(
 
 
 async def _report_failure(
-    turn: dict[str, Any], components: list[dict[str, Any]], results: list[dict[str, Any]]
+    turn: dict[str, Any],
+    components: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+    code: str = "AI_FAILED",
 ) -> None:
     """Spring에 턴 실패를 알린다. 보고가 실패해도 오류를 올리지 않고 로그만 남긴다."""
     try:
@@ -191,7 +199,7 @@ async def _report_failure(
             turn["turnId"],
             turn["turnToken"],
             {
-                "code": "AI_FAILED",
+                "code": code,
                 "retryable": True,
                 "partialText": None,
                 "components": components,
@@ -214,18 +222,23 @@ async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> No
     # card가 가리키는 Tool 결과. 같은 보고에 넣어야 Spring이 card의 resultId를 연결한다
     # (backend TurnService resolveResultId: 없으면 null로 저장 → 상세 조회·핀 불가)
     results: list[dict[str, Any]] = []
+    limit = asyncio.timeout(TURN_TIMEOUT_SECONDS)
     try:
-        if isinstance(turn_input, OnboardingInput):
-            # 카드 값은 이미 검사했다. 문장이 없으니 LLM도 부르지 않는다
-            submitted = turn_input.conditions.to_paths()
-            state = apply_start_conditions(turn["state"], submitted)
-            answer = describe_start(submitted)
-        else:
-            answer, state = await _answer_message(key, turn, turn_input.text, components, results)
-        for piece in _split_tokens(answer):
-            await asyncio.sleep(TOKEN_DELAY_SECONDS)
-            await publish_event(key, "token", {"text": piece})
+        async with limit:
+            if isinstance(turn_input, OnboardingInput):
+                # 카드 값은 이미 검사했다. 문장이 없으니 LLM도 부르지 않는다
+                submitted = turn_input.conditions.to_paths()
+                state = apply_start_conditions(turn["state"], submitted)
+                answer = describe_start(submitted)
+            else:
+                answer, state = await _answer_message(
+                    key, turn, turn_input.text, components, results
+                )
+            for piece in _split_tokens(answer):
+                await asyncio.sleep(TOKEN_DELAY_SECONDS)
+                await publish_event(key, "token", {"text": piece})
 
+        # 완료 보고는 제한에 넣지 않는다. 보고 도중에 끊으면 저장됐는데도 화면에 오류가 보일 수 있다
         report = {
             "assistantMessage": answer,
             "components": components,
@@ -246,17 +259,18 @@ async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> No
             },
         )
     except Exception:
+        code, detail = TIMEOUT_ERROR if limit.expired() else AI_FAILED_ERROR
         # 사용자 문장 원문은 로그에 남기지 않는다(common.md 6절)
-        logger.exception("턴 실행 실패")
+        logger.exception("턴 실행 실패 code=%s", code)
         # 실패 보고가 실패해도 error 이벤트는 보낸다. 안 보내면 화면이 끝을 영영 못 받는다
-        await _report_failure(turn, components, results)
+        await _report_failure(turn, components, results, code)
         # TODO: 결과 저장을 붙이면 partial을 실패 보고 결과로 정한다(인터페이스 명세 4.3)
         await publish_event(
             key,
             "error",
             {
-                "code": "AI_FAILED",
-                "detail": "답변을 가져오지 못했습니다. 잠시 후 다시 시도해주세요.",
+                "code": code,
+                "detail": detail,
                 "retryable": True,
                 "partial": False,
             },
@@ -315,7 +329,6 @@ async def create_turn(
         # 턴을 끝내지 않으면 실행 중으로 남아, 같은 대화의 새 질문이 한동안 409로 막힌다
         await _report_failure(turn, [], [])
         raise
-    # TODO: 120초 강제 종료·재시작 실패 처리는 Task Manager(ai#20)에서 한다
     background_tasks.add_task(_run_turn, key, turn, body.input)
     return response
 

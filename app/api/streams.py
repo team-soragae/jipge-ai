@@ -5,6 +5,7 @@
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -21,6 +22,9 @@ OWNER_TTL_SECONDS = EVENTS_TTL_SECONDS + 60  # Stream보다 먼저 사라지지 
 # 재전송이 첫 요청보다 먼저 확인할 수 있어 잠깐 기다린다. 첫 status 3초 이내(명세 4.2)보다 짧게 둔다
 EVENTS_WAIT_SECONDS = 1.0
 EVENTS_CHECK_SECONDS = 0.1
+# 시작하고 이 시간이 지나도 끝나지 않으면 연결을 닫는다(인터페이스 명세 5.1). Spring이 실행 중인
+# 턴을 중단으로 보는 시간(running-turn-timeout)과 같다. 하나를 바꾸면 같이 바꾼다
+EVENTS_MAX_SECONDS = 150
 END_EVENTS = {"done", "error"}  # 이 이벤트를 보내면 스트림을 닫는다
 
 
@@ -62,13 +66,19 @@ async def wait_for_events(key: str) -> bool:
 
 
 async def read_events(key: str, last_event_id: str | None) -> AsyncIterator[ServerSentEvent]:
-    """Stream 이벤트를 끝 이벤트(done·error)까지 읽는다. 재연결이면 그 다음부터."""
+    """Stream 이벤트를 끝 이벤트(done·error)까지 읽는다. 재연결이면 그 다음부터.
+
+    서버가 재시작되면 끝 이벤트가 영영 오지 않는다. 그때는 error를 보내고 닫는다.
+    """
     last_id = last_event_id or "0"
     valkey = get_valkey()
 
     while True:
         result = await valkey.xread({key: last_id}, block=XREAD_BLOCK_MS)
         if not result:
+            if await _is_abandoned(key):
+                yield _abandoned_error(last_id)
+                return
             continue
 
         _, entries = result[0]
@@ -77,3 +87,35 @@ async def read_events(key: str, last_event_id: str | None) -> AsyncIterator[Serv
             last_id = entry_id
             if fields["event"] in END_EVENTS:
                 return
+
+
+async def _is_abandoned(key: str) -> bool:
+    """끝 이벤트를 더 기다려도 소용없는지. Stream이 사라졌거나 시작한 지 너무 오래됐으면 True다.
+
+    시작 시각은 첫 이벤트 ID(밀리초-순번)에서 읽는다. 구독한 때부터 세면 재연결할 때마다 늘어난다.
+    """
+    first = await get_valkey().xrange(key, count=1)
+    if not first:
+        return True
+    started_ms = int(first[0][0].split("-")[0])
+    return time.time() * 1000 - started_ms > EVENTS_MAX_SECONDS * 1000
+
+
+def _abandoned_error(last_id: str) -> ServerSentEvent:
+    """실행이 끊겼다고 알리는 error. 이 연결에만 보내고 Stream에는 넣지 않는다.
+
+    마지막 ID의 다음 번호를 붙인다. ID가 없으면 브라우저가 앞 이벤트의 ID를 그대로 쓰고,
+    화면은 이미 받은 이벤트로 보고 버린다(frontend useEventStream).
+    """
+    milliseconds, _, sequence = last_id.partition("-")
+    error = {
+        "code": "AI_FAILED",
+        "detail": "답변을 가져오지 못했습니다. 잠시 후 다시 시도해주세요.",
+        "retryable": True,
+        "partial": False,
+    }
+    return ServerSentEvent(
+        id=f"{milliseconds}-{int(sequence or 0) + 1}",
+        event="error",
+        raw_data=json.dumps(error, ensure_ascii=False),
+    )
