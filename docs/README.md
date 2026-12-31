@@ -93,7 +93,8 @@ docs/
 │   └── contract.md
 └── agent/
     ├── task-catalog.md
-    └── prompt-policy.md
+    ├── prompt-policy.md
+    └── agent-eval-design.md
 ```
 
 | 폴더 | 역할 |
@@ -155,6 +156,7 @@ P0 계약 Tool은 보고서 조회(`contract_get_report`)와 법령 검색(`cont
 - `architecture/result-flow.md`
 - `agent/task-catalog.md`
 - `agent/prompt-policy.md`
+- `agent/agent-eval-design.md`
 
 담당 역할:
 

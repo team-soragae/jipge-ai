@@ -145,7 +145,7 @@ class RegionRecommendation(_Out):
 
 class RelaxSuggestion(_Out):
     path: str  # 바꿀 state 경로
-    value: int | list[str]  # 바꿀 값. 제안 버튼이 conditions.update로 그대로 보낸다
+    value: int | list[str]  # 바꿀 값. 제안 버튼은 path·value로 conditions.update payload를 만든다
     region_count: int  # 이 값이면 추천되는 동 수
 
 
