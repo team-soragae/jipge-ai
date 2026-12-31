@@ -29,10 +29,10 @@ from app.agent.result_text import (
 )
 from app.agent.start_conditions import StartConditions
 from app.agent.tool_runner import run_tool, today_kst
-from app.api.streams import EVENTS_TTL_SECONDS, publish_event, read_events
+from app.api.auth import owner_of, require_event_owner
+from app.api.streams import publish_event, read_events, start_events
 from app.clients import spring
-from app.clients.valkey import get_valkey
-from app.core.exceptions import JipgeError, NotFoundError
+from app.core.exceptions import JipgeError
 
 router = APIRouter(tags=["agent"])
 
@@ -267,24 +267,22 @@ async def create_turn(
     turn_id = turn["turnId"]
     key = TURN_EVENTS_KEY.format(turn_id=turn_id)
 
-    await publish_event(key, "status", {"phase": "STARTED", "message": "답변을 준비하고 있어요"})
-    await get_valkey().expire(key, EVENTS_TTL_SECONDS)
+    first_status = {"phase": "STARTED", "message": "답변을 준비하고 있어요"}
+    await start_events(key, owner_of(turn["subject"]), first_status)
     # TODO: 120초 강제 종료·재시작 실패 처리는 Task Manager(ai#20)에서 한다
     background_tasks.add_task(_run_turn, key, turn, body.input)
 
     return CreateTurnResponse(turn_id=turn_id, events_url=f"/ai/v1/turns/{turn_id}/events")
 
 
-async def require_turn_access(turn_id: str) -> str:
-    """턴 이벤트 Stream이 있는지 확인하고 키를 돌려준다. 없으면 404.
+async def require_turn_access(turn_id: str, request: Request) -> str:
+    """본인 턴인지 확인하고 이벤트 키를 돌려준다. 로그인 안 함 401, 없음 404, 남의 턴 403.
 
     SSE 응답이 시작된 뒤에는 상태 코드를 바꿀 수 없다.
     그래서 엔드포인트보다 먼저 도는 의존성(Depends)에서 확인한다.
     """
-    # TODO: 인증을 붙이면 본인 턴인지도 여기서 확인한다
     key = TURN_EVENTS_KEY.format(turn_id=turn_id)
-    if not await get_valkey().exists(key):
-        raise NotFoundError("턴을 찾을 수 없습니다")
+    await require_event_owner(request, key, "턴을 찾을 수 없습니다")
     return key
 
 

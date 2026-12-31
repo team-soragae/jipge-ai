@@ -71,7 +71,7 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
         calls["reports"].append(report)
         return {"resultIds": [report["results"][0]["resultId"]]}
 
-    async def fake_start_run(message: str) -> tuple[str, str]:
+    async def fake_start_run(message: str, owner: str) -> tuple[str, str]:
         calls["events"].append("status")
         return "run_test", "run:run_test:events"
 

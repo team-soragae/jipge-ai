@@ -83,6 +83,8 @@ async def test_embed_documents_batches_and_retries(monkeypatch) -> None:
         httpx.Response(429),
         httpx.Response(400, text="비밀 질문"),
         httpx.Response(200, json={"embeddings": [{"values": [1.0]}]}),
+        httpx.Response(200, json={}),
+        httpx.Response(200, text="JSON이 아닌 응답"),
     ],
 )
 async def test_embed_query_fails_without_leaking_question(monkeypatch, response) -> None:
