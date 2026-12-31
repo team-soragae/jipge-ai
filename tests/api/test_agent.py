@@ -506,17 +506,13 @@ def accepted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
 
     async def fake_accept(conversation_id: str, message_id: str, input_: dict, jwt: str | None):
         inputs.append(input_)
-        return TURN
+        return {**TURN, "subject": {"type": "MEMBER", "id": "1"}}
 
     async def nothing(*args: Any) -> None:
         return None
 
-    class FakeValkey:
-        expire = staticmethod(nothing)
-
     monkeypatch.setattr(agent.spring, "accept_turn", fake_accept)
-    monkeypatch.setattr(agent, "publish_event", nothing)
-    monkeypatch.setattr(agent, "get_valkey", FakeValkey)
+    monkeypatch.setattr(agent, "start_events", nothing)
     monkeypatch.setattr(agent, "_run_turn", nothing)
     return inputs
 
