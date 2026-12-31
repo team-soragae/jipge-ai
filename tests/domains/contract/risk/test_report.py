@@ -8,6 +8,7 @@ import pytest
 from app.domains.contract.risk.report import (
     LEVEL_LABELS,
     NOTICE_TEXTS,
+    SUMMARY_REGISTRY_UNREAD,
     SUMMARY_TEMPLATES,
     UNCHECKED_ITEMS,
     build_report,
@@ -177,10 +178,21 @@ def test_report_summary_adds_unknown_count():
     assert data["summary_text"].endswith(" 확인하지 못한 항목이 1건 있어요.")
 
 
+def test_report_does_not_say_no_signal_when_registry_is_unread():
+    """등기부 항목을 읽지 못했으면 "위험 신호는 없지만"이라고 쓰지 않는다."""
+    unread = Finding("SEIZURE", LEVEL_UNKNOWN, "CONTRACT_SEIZURE_UNREADABLE")
+
+    for findings in ([AUCTION_NONE, unread], [MORTGAGE, unread]):
+        data = _report(findings).data
+        assert data["overall_level"] == LEVEL_CHECK_NEEDED
+        assert data["summary_text"].startswith(SUMMARY_REGISTRY_UNREAD)
+
+
 def test_report_never_uses_safe_word():
     """'안전'이라는 표현은 문구 어디에도 쓰지 않는다(D-22)."""
     texts = [
         *SUMMARY_TEMPLATES.values(),
+        SUMMARY_REGISTRY_UNREAD,
         *NOTICE_TEXTS.values(),
         *LEVEL_LABELS.values(),
         json.dumps(

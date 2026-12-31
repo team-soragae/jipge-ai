@@ -3,10 +3,12 @@
 from typing import Any
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.api import agent, auth, runs, streams
 from app.api.auth import SessionExpiredError
 from app.clients import spring
+from app.clients.jwks import UpstreamUnavailableError
 
 
 class FakeValkey:
@@ -56,7 +58,7 @@ def valkey(monkeypatch: pytest.MonkeyPatch) -> FakeValkey:
 def turn_url(client, valkey, monkeypatch: pytest.MonkeyPatch) -> str:
     """회원 1이 만든 턴의 이벤트 주소."""
 
-    async def fake_accept(*args: Any) -> dict[str, Any]:
+    async def fake_accept(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return {"turnId": "t_1", "subject": {"type": "MEMBER", "id": "1"}}
 
     async def fake_run(key: str, *args: Any) -> None:
@@ -73,7 +75,7 @@ def turn_url(client, valkey, monkeypatch: pytest.MonkeyPatch) -> str:
 def run_url(client, valkey, monkeypatch: pytest.MonkeyPatch) -> str:
     """회원 1이 만든 탭 실행의 이벤트 주소."""
 
-    async def fake_accept(jwt: str | None) -> dict[str, Any]:
+    async def fake_accept(jwt: str | None, guest_id: str | None) -> dict[str, Any]:
         return {"runToken": "run-token", "subject": {"type": "MEMBER", "id": "1"}}
 
     async def fake_run(key: str, *args: Any) -> None:
@@ -91,10 +93,13 @@ def url(request: pytest.FixtureRequest) -> str:
     return request.getfixturevalue(request.param)
 
 
-def login(client, token: str | None) -> None:
+def login(client, token: str | None, guest_id: str | None = None) -> None:
+    settings = spring.get_spring_settings()
     client.cookies.clear()
     if token:
-        client.cookies.set(spring.get_spring_settings().session_cookie_name, token)
+        client.cookies.set(settings.session_cookie_name, token)
+    if guest_id:
+        client.cookies.set(settings.guest_cookie_name, guest_id)
 
 
 def test_owner_can_read_events(client, url) -> None:
@@ -130,6 +135,32 @@ def test_guest_with_same_id_is_not_owner(client, valkey, url) -> None:
     assert client.get(url).status_code == 403
 
 
+@pytest.mark.parametrize(
+    "token, guest_id, status, code",
+    [
+        (None, "g_1", 200, None),
+        (None, "g_2", 403, "FORBIDDEN_RESOURCE"),
+        ("member-1", "g_1", 403, "FORBIDDEN_RESOURCE"),
+        ("expired", "g_1", 401, "SESSION_EXPIRED"),
+        (None, None, 401, "LOGIN_REQUIRED"),
+    ],
+    ids=["본인", "다른비회원", "회원", "만료된회원", "쿠키없음"],
+)
+def test_guest_events_are_visible_to_that_guest_only(
+    client, valkey, url, token, guest_id, status, code
+) -> None:
+    """세션 쿠키가 있으면 항상 회원이다. 만료돼도 비회원으로 바뀌지 않는다."""
+    [owner_key] = [key for key in valkey.data if key.endswith(":owner")]
+    valkey.data[owner_key] = "GUEST:g_1"
+
+    login(client, token, guest_id)
+    response = client.get(url)
+
+    assert response.status_code == status
+    if code:
+        assert response.json()["code"] == code
+
+
 def test_unknown_owner_is_blocked(client, valkey, url) -> None:
     """누가 만들었는지 저장되지 않은 이벤트는 보여 주지 않는다."""
     [owner_key] = [key for key in valkey.data if key.endswith(":owner")]
@@ -156,6 +187,8 @@ async def test_run_without_owner_needs_login(client, valkey) -> None:
     assert client.get(path).status_code == 200
     login(client, None)
     assert client.get(path).status_code == 401
+    login(client, None, guest_id="g_1")  # 위험분석은 회원 전용이다
+    assert client.get(path).status_code == 403
 
 
 @pytest.mark.anyio
@@ -168,3 +201,124 @@ async def test_events_are_not_created_when_owner_is_not_saved(valkey, monkeypatc
     with pytest.raises(ConnectionError):
         await runs.start_run("결과를 계산하고 있어요", "MEMBER:1")
     assert valkey.data == {}
+
+
+@pytest.mark.parametrize("broken", ["exists", "get"])
+def test_valkey_failure_is_503(client, valkey, url, monkeypatch, broken) -> None:
+    """Valkey 장애는 회원·비회원 모두 503이다. 서버 버그(500)로 보이지 않게 한다."""
+
+    async def down(*args: Any) -> None:
+        raise RedisConnectionError("down")
+
+    monkeypatch.setattr(valkey, broken, down)
+    for token, guest_id in [("member-1", None), (None, "g_1")]:
+        login(client, token, guest_id)
+        response = client.get(url)
+        assert (response.status_code, response.json()["code"]) == (503, "UPSTREAM_UNAVAILABLE")
+
+
+@pytest.mark.anyio
+async def test_start_events_failure_is_503(valkey, monkeypatch) -> None:
+    async def down(*args: Any) -> None:
+        raise RedisConnectionError("down")
+
+    monkeypatch.setattr(valkey, "xadd", down)
+
+    with pytest.raises(UpstreamUnavailableError):
+        await runs.start_run("결과를 계산하고 있어요", "MEMBER:1")
+
+
+@pytest.mark.parametrize("path", ["conversations/c_1/turns", "tools/recommend_regions/runs"])
+@pytest.mark.parametrize(
+    "cookie, status, code",
+    [
+        ("guest=g_í", 410, "GUEST_EXPIRED"),
+        ('guest="g_\\015\\012X-Evil: 1"', 410, "GUEST_EXPIRED"),
+        ("session=í", 401, "SESSION_EXPIRED"),
+        ("session=í; guest=g_1", 401, "SESSION_EXPIRED"),
+    ],
+    ids=["비회원", "줄바꿈", "회원", "둘다"],
+)
+def test_unsafe_cookie_is_rejected_before_spring(
+    client, monkeypatch, path, cookie, status, code
+) -> None:
+    """헤더에 넣을 수 없는 쿠키는 500이 아니라 만료 오류다. Spring을 부르지 않는다."""
+
+    async def must_not_call(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("Spring을 부르면 안 된다")
+
+    settings = spring.SpringSettings(_env_file=None, session_cookie_name="session")
+    monkeypatch.setattr(spring, "get_spring_settings", lambda: settings)
+    monkeypatch.setattr(spring, "_post", must_not_call)
+    body = {
+        "clientMessageId": "m_1",
+        "clientRunId": "r_1",
+        "input": {"type": "message", "text": "안녕"},
+    }
+
+    response = client.post(f"/ai/v1/{path}", json=body, headers={"Cookie": cookie.encode()})
+
+    assert (response.status_code, response.json()["code"]) == (status, code)
+
+
+@pytest.fixture
+def replay(client, valkey, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """재전송을 보내는 함수와, 실패 보고한 턴·AI 실행 기록. Valkey에는 아직 이벤트가 없다."""
+    calls: dict[str, Any] = {"failed": [], "runs": []}
+
+    async def fake_accept(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        subject = {"type": "MEMBER", "id": "1"}
+        return {"turnId": "t_1", "turnToken": "token", "subject": subject, "replayed": True}
+
+    async def fake_fail(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
+        calls["failed"].append(turn_id)
+
+    async def fake_run(*args: Any) -> None:
+        calls["runs"].append(args)
+
+    monkeypatch.setattr(agent.spring, "accept_turn", fake_accept)
+    monkeypatch.setattr(agent.spring, "fail_turn", fake_fail)
+    monkeypatch.setattr(agent, "_run_turn", fake_run)
+    monkeypatch.setattr(streams, "EVENTS_WAIT_SECONDS", 0.03)
+    monkeypatch.setattr(streams, "EVENTS_CHECK_SECONDS", 0.01)
+    login(client, "member-1")
+    body = {"clientMessageId": "c_1", "input": {"type": "message", "text": "안녕"}}
+    calls["send"] = lambda: client.post("/ai/v1/conversations/c_1/turns", json=body)
+    return calls
+
+
+def test_replay_without_events_ends_the_turn(replay) -> None:
+    """첫 요청이 이벤트를 만들기 전에 끊겼으면, 열 수 없는 주소를 주지 않고 턴을 끝낸다."""
+    response = replay["send"]()
+
+    assert (response.status_code, response.json()["code"]) == (503, "UPSTREAM_UNAVAILABLE")
+    assert (replay["failed"], replay["runs"]) == (["t_1"], [])
+
+
+def test_replay_waits_for_first_request(client, valkey, replay, monkeypatch) -> None:
+    """첫 요청이 이벤트를 만드는 중이면 기다린다. 정상 턴을 실패로 만들지 않는다."""
+    checks: list[str] = []
+
+    async def appears_later(key: str) -> int:
+        checks.append(key)
+        return int(len(checks) >= 3)
+
+    monkeypatch.setattr(valkey, "exists", appears_later)
+    response = replay["send"]()
+
+    assert response.status_code == 202
+    assert response.json()["eventsUrl"] == "/ai/v1/turns/t_1/events"
+    assert (replay["failed"], replay["runs"], len(checks)) == ([], [], 3)
+
+
+def test_replay_does_not_fail_turn_when_valkey_is_down(valkey, replay, monkeypatch) -> None:
+    """이벤트가 있는지 모르면 턴을 끝내지 않는다. 첫 요청이 실행 중일 수 있다."""
+
+    async def down(*args: Any) -> None:
+        raise RedisConnectionError("down")
+
+    monkeypatch.setattr(valkey, "exists", down)
+    response = replay["send"]()
+
+    assert response.status_code == 503
+    assert (replay["failed"], replay["runs"]) == ([], [])

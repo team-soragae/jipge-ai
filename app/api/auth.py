@@ -1,9 +1,10 @@
-"""세션 JWT 검증, 이벤트 본인 확인과 인증 오류. (Part: 에이전트 / 담당: 소민)
+"""세션 JWT 검증, 비회원 확인, 이벤트 본인 확인과 인증 오류. (Part: 에이전트 / 담당: 소민)
 
 Spring이 발급한 세션 JWT를 JWKS 공개키로 검증한다(API 명세 v2.1 28행, D-08).
 기준: backend SessionTokenService (typ·iss·aud·exp, 기기 세션 sid).
 """
 
+import re
 from typing import Any
 
 import jwt
@@ -24,6 +25,8 @@ SESSION_KEY_PREFIX = "auth:session:"  # backend ValkeyDeviceSessionStore.KEY_PRE
 # 시작한 쪽이 사용자를 넘기지 않은 실행. 로그인한 회원이면 볼 수 있다
 # TODO: 등기부 분석(contract/document/service.py)이 owner_id를 넘기면 지운다 (화영)
 ANY_MEMBER = "ANY_MEMBER"
+# 헤더로 넘길 수 있는 쿠키 값(공백·제어 문자 없는 ASCII). JWT와 비회원 ID는 항상 여기에 맞는다
+HEADER_SAFE = re.compile(r"[!-~]*")
 
 
 class LoginRequiredError(JipgeError):
@@ -46,6 +49,14 @@ class SessionExpiredError(JipgeError):
     message = "로그인 후 이용할 수 있습니다."
 
 
+class GuestExpiredError(JipgeError):
+    """비회원 ID로 쓸 수 없는 쿠키다. Spring이 형식이 틀린 ID에 주는 오류와 같다(GuestErrorCode)."""
+
+    status_code = status.HTTP_410_GONE
+    code = "GUEST_EXPIRED"
+    message = "대화 기간이 끝났어요. 새 대화를 시작해주세요."
+
+
 class ForbiddenResourceError(JipgeError):
     """다른 사람의 턴·실행이다. 문구는 API 명세 v2.1 공통 오류 표."""
 
@@ -60,10 +71,10 @@ def owner_of(subject: dict[str, str]) -> str:
 
 
 async def subject_from_jwt(token: str | None) -> dict[str, str]:
-    """쿠키의 세션 JWT를 검증하고 회원 ID(sub)로 subject를 만든다.
+    """쿠키의 세션 JWT를 검증하고 회원 ID(sub)로 subject를 만든다. 회원만 받는다.
 
     쿠키 없음 → 401 LOGIN_REQUIRED, 검증 실패 → 401 SESSION_EXPIRED, JWKS 못 받음 → 503.
-    [확인] 아직 회원만 받는다. 명세상 채팅과 탭 실행은 비회원도 쓴다(#137에 남은 일).
+    비회원도 받는 곳은 subject_from_request를 쓴다. 위험분석은 회원 전용이라 이 함수를 쓴다.
     """
     if not token:
         raise LoginRequiredError()
@@ -71,18 +82,64 @@ async def subject_from_jwt(token: str | None) -> dict[str, str]:
     return {"type": "MEMBER", "id": str(claims["sub"])}
 
 
+async def subject_from_request(request: Request) -> dict[str, str]:
+    """요청 쿠키로 회원 또는 비회원을 확인한다. 둘 다 없으면 401 LOGIN_REQUIRED.
+
+    세션 쿠키가 있으면 항상 회원이다. 만료돼도 비회원으로 바꾸지 않고 401을 준다. 화면이
+    로그인을 새로 고쳐야 하기 때문이다(backend SessionAuthenticator와 같은 규칙).
+    비회원 세션이 아직 있는지는 여기서 보지 않는다. 턴·실행을 접수할 때 Spring이 확인한다.
+    """
+    token, guest_id = user_cookies(request)
+    if not token and guest_id:
+        return {"type": "GUEST", "id": guest_id}
+    return await subject_from_jwt(token)
+
+
+def user_cookies(request: Request) -> tuple[str | None, str | None]:
+    """(세션 JWT, 비회원 ID). Spring에 그대로 넘기는 값이다. 로그에 남기지 않는다.
+
+    헤더에 넣을 수 없는 글자가 있으면 여기서 막는다. 넘기면 httpx가 오류를 내 500이 된다.
+    자세한 형식과 만료는 Spring이 확인한다. 세션 쿠키가 있으면 비회원 쿠키는 쓰지 않는다.
+    """
+    settings = spring.get_spring_settings()
+    token = request.cookies.get(settings.session_cookie_name)
+    guest_id = request.cookies.get(settings.guest_cookie_name)
+    if token:
+        if not HEADER_SAFE.fullmatch(token):
+            raise SessionExpiredError()
+        return token, None
+    if guest_id and not HEADER_SAFE.fullmatch(guest_id):
+        raise GuestExpiredError()
+    return token, guest_id
+
+
+def client_ip(request: Request) -> str | None:
+    """사용자 IP. Nginx가 덮어쓰는 X-Real-IP를 쓰고, 없으면(로컬) 접속한 주소를 쓴다.
+
+    X-Forwarded-For는 사용자가 앞부분을 꾸밀 수 있어 쓰지 않는다. IP는 로그에 남기지 않는다.
+    """
+    return request.headers.get("X-Real-IP") or (request.client.host if request.client else None)
+
+
 async def require_event_owner(request: Request, key: str, not_found: str) -> None:
     """이벤트를 만든 본인인지 확인한다. 로그인 안 함 401, 없음 404, 남의 것 403.
 
     저장된 사용자가 없으면 막는다. 누구 것인지 모르는 이벤트를 보여 주지 않는다.
+    Valkey에 접속하지 못하면 503이다.
     """
-    token = request.cookies.get(spring.get_spring_settings().session_cookie_name)
-    subject = await subject_from_jwt(token)
+    subject = await subject_from_request(request)
     valkey = get_valkey()
-    if not await valkey.exists(key):
+    try:
+        exists = await valkey.exists(key)
+        owner = await valkey.get(OWNER_KEY.format(key=key))
+    except RedisError as exc:
+        raise UpstreamUnavailableError() from exc
+    if not exists:
         raise NotFoundError(not_found)
-    owner = await valkey.get(OWNER_KEY.format(key=key))
-    if owner not in (owner_of(subject), ANY_MEMBER):
+    # ANY_MEMBER는 등기부 실행이다. 비회원에게는 보여 주지 않는다
+    if owner == ANY_MEMBER and subject["type"] == "MEMBER":
+        return
+    if owner != owner_of(subject):
         raise ForbiddenResourceError()
 
 

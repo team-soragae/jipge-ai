@@ -49,10 +49,17 @@ BUILDING_TIMEOUT_SEC = 60.0
 
 @dataclass(frozen=True)
 class RiskAnalysisResult:
-    """분석 결과. Spring 실행 완료 보고에 넣을 두 부분이다. resultId는 부르는 쪽이 붙인다."""
+    """분석 결과. Spring 실행 완료 보고에 넣을 세 부분이다.
 
-    result: dict[str, Any]  # results[]의 한 항목 (analysis_results)
-    risk_analysis: dict[str, Any]  # riskAnalysis (risk_analyses, 이력 목록)
+    resultId와 componentId는 부르는 쪽이 붙인다.
+    """
+
+    # results[]의 한 항목 => 입력값, 보고서 전체 => analysis_results 테이블에 저장
+    result: dict[str, Any]
+    # riskAnalysis (risk_analyses, 이력 목록)
+    risk_analysis: dict[str, Any]
+    # components[]의 한 항목 (RiskReportCard). 대화에서 시작했을 때만 보낸다
+    card: dict[str, Any]
 
 
 async def _resolve(upload: dict[str, Any]) -> ResolveResult:
@@ -141,13 +148,15 @@ def _to_saved(document: dict[str, Any], report: dict[str, Any], address: str) ->
     # 업로드할 때 입력한 주소, 보증금
     upload = document["input"]
     # 보고서를 화면 카드용으로 바꾼 것 (호수 가림)
-    card = build_risk_report_card(report)["props"]
+    card = build_risk_report_card(report)
+    props = card["props"]
     # 위험 신호, 확인 필요, 확인 불가 개수
-    counts = card["counts"]
+    counts = props["counts"]
     # 이름을 가린 등기부 값
     confirmed = mask_confirmed_fields(document["fields"])
     # analysis_results 테이블로 들어갈 데이터
     result = {
+        # 어떤 기능의 결과인지(analysis_results에는 지역추천·정책 결과도 같이 저장된다)
         "tool": TOOL_NAME,
         # 계산 입력 전체
         "input": {
@@ -166,13 +175,13 @@ def _to_saved(document: dict[str, Any], report: dict[str, Any], address: str) ->
     }
     # 이력 목록에 보여줄 요약 데이터
     risk_analysis = {
-        "addressMasked": card["addressMasked"][:200],  # Spring 최대 길이
-        "deposit": card["depositKrw"],
-        "issuedDate": card["issuedDate"],
-        "overallLevel": card["overallLevel"],
+        "addressMasked": props["addressMasked"][:200],  # Spring 최대 길이
+        "deposit": props["depositKrw"],
+        "issuedDate": props["issuedDate"],
+        "overallLevel": props["overallLevel"],
         "signalCount": counts["signal"],
         "checkCount": counts["checkNeeded"],
         "unknownCount": counts["unknown"],
         "confirmedData": confirmed,
     }
-    return RiskAnalysisResult(result, risk_analysis)
+    return RiskAnalysisResult(result, risk_analysis, card)

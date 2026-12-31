@@ -137,6 +137,22 @@ def test_mortgage_total_unknown_if_any_amount_missing(amount):
     assert findings["MORTGAGE"].values == {"maxClaimTotalKrw": None}
 
 
+@pytest.mark.parametrize(("status", "total"), [("EXTRACTED", None), ("EDITED", 1000)])
+def test_mortgage_total_is_unknown_when_eulgu_is_incomplete(status, total):
+    """을구를 다 못 읽었으면 놓친 근저당이 있을 수 있다. 사용자가 고친 목록은 믿는다."""
+    fields = _fields(mortgages=[_entry(maxClaimKrw=1000)])
+    for item in fields:
+        if item["key"] == "mortgages":
+            item["status"] = status
+        if item["key"] == "jeonseRights":
+            item |= {"value": None, "status": "EMPTY"}
+
+    mortgage = _by_code(judge_registry(fields))["MORTGAGE"]
+
+    assert mortgage.level == LEVEL_CHECK_NEEDED
+    assert mortgage.values == {"maxClaimTotalKrw": total}
+
+
 def test_user_edited_empty_list_is_no_signal():
     """사용자가 고쳐서 빈 목록이 된 항목(EDITED)도 해당 없음이다."""
     fields = _fields()
@@ -232,8 +248,25 @@ def test_unknown_does_not_lower_check_needed():
 
 
 def test_all_unknown_counts_every_item():
+    """등기부를 하나도 읽지 못했으면 "위험 신호 없음"이 아니라 확인 필요다."""
     fields = [f for f in _fields() if f["key"] not in LIST_KEYS]
     summary = aggregate(judge_registry(fields))
 
-    assert summary.overall_level == LEVEL_NO_SIGNAL
-    assert summary.counts.unknown == len(REGISTRY_RULES)
+    assert summary.overall_level == LEVEL_CHECK_NEEDED
+    assert summary.registry_unread
+    assert summary.counts == Counts(signal=0, check_needed=0, unknown=len(REGISTRY_RULES))
+
+
+@pytest.mark.parametrize("key", LIST_KEYS)
+def test_any_unread_registry_item_is_not_no_signal(key):
+    fields = _fields()
+    next(f for f in fields if f["key"] == key).update(value=None, status="EMPTY")
+
+    assert aggregate(judge_registry(fields)).overall_level == LEVEL_CHECK_NEEDED
+
+
+def test_unread_item_does_not_hide_signal():
+    fields = _fields(seizures=[_entry()])
+    next(f for f in fields if f["key"] == "mortgages").update(value=None, status="EMPTY")
+
+    assert aggregate(judge_registry(fields)).overall_level == LEVEL_SIGNAL

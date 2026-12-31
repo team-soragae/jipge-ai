@@ -12,6 +12,7 @@
 집계 (설계서 7.3절)
     UNKNOWN은 빼고, SIGNAL이 하나라도 있으면 SIGNAL,
     아니고 CHECK_NEEDED가 있으면 CHECK_NEEDED, 나머지는 NO_SIGNAL.
+    단, 등기부 항목을 하나라도 읽지 못했으면 NO_SIGNAL로 두지 않고 CHECK_NEEDED로 올린다.
     "안전"이라는 표현은 쓰지 않는다(D-22).
 
 말소된 사항은 추출 단계에서 이미 빠져 있다(설계서 4.3절).
@@ -24,7 +25,7 @@
     aggregate(findings)           전체 등급과 개수 → RiskSummary
 """
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from app.domains.contract.risk.masking import mask_holder
@@ -44,6 +45,7 @@ SECTION_EULGU = "EULGU"  # 을구(소유권 외 권리)
 
 # 추출값 상태 (설계서 4.2절)
 FIELD_EMPTY = "EMPTY"  # 읽지 못함
+FIELD_EDITED = "EDITED"  # 사용자가 고침
 
 
 @dataclass(frozen=True)
@@ -139,6 +141,7 @@ class RiskSummary:
 
     overall_level: str  # 전체 등급. NO_SIGNAL / CHECK_NEEDED / SIGNAL (UNKNOWN 없음)
     counts: Counts = field(default_factory=Counts)  # 항목 결과별 개수
+    registry_unread: bool = False  # 등기부 항목 중 읽지 못한 것이 있는지
 
 
 # entry: 추출 항목(fields[]의 원소) 안의 등기 한 건. 예: 근저당 1번
@@ -197,7 +200,24 @@ def _judge_item(rule: RegistryRule, item: dict[str, Any] | None) -> Finding:
 def judge_registry(fields: list[dict[str, Any]]) -> list[Finding]:
     """등기부 추출값(fields[])으로 항목 8개를 판정한다. 판정표 순서대로 돌려준다."""
     by_key = {f.get("key"): f for f in fields if isinstance(f, dict)}
-    return [_judge_item(rule, by_key.get(rule.field_key)) for rule in REGISTRY_RULES]
+    findings = [_judge_item(rule, by_key.get(rule.field_key)) for rule in REGISTRY_RULES]
+    return [_drop_partial_total(finding, by_key) for finding in findings]
+
+
+def _drop_partial_total(finding: Finding, by_key: dict[str, Any]) -> Finding:
+    """을구를 다 읽지 못했으면 근저당 합계를 비운다. 놓친 근저당이 있으면 비율이 낮게 나온다.
+
+    사용자가 근저당 목록을 고쳤으면(EDITED) 원본을 보고 확인한 값이라 그대로 쓴다.
+    """
+    if finding.code != "MORTGAGE" or finding.level != LEVEL_CHECK_NEEDED:
+        return finding
+    if by_key["mortgages"].get("status") == FIELD_EDITED:
+        return finding
+    # 을구를 끝까지 읽지 못하면 추출 단계에서 나머지 을구 항목이 EMPTY가 된다(설계서 4.3절)
+    others = (by_key.get(key) for key in ("jeonseRights", "leaseRegistrations"))
+    if any(item is not None and item.get("status") == FIELD_EMPTY for item in others):
+        return replace(finding, values={"maxClaimTotalKrw": None})
+    return finding
 
 
 def aggregate(findings: list[Finding]) -> RiskSummary:
@@ -211,11 +231,14 @@ def aggregate(findings: list[Finding]) -> RiskSummary:
         check_needed=levels.count(LEVEL_CHECK_NEEDED),
         unknown=levels.count(LEVEL_UNKNOWN),
     )
-    # UNKNOWN은 개수만 세고 등급 계산에서는 뺀다. 그래서 위험 신호 없음으로 바뀌지 않는다
+    # 시세나 건축물대장이 없는 UNKNOWN은 개수만 세고 등급 계산에서 뺀다(정책정의서 8절).
+    # 등기부를 읽지 못한 것은 다르다. 압류가 있을 수도 있어 "위험 신호 없음"이라고 할 수 없다
+    registry_codes = {rule.code for rule in REGISTRY_RULES}
+    unread = any(f.code in registry_codes and f.level == LEVEL_UNKNOWN for f in findings)
     if counts.signal:
         overall = LEVEL_SIGNAL
-    elif counts.check_needed:
+    elif counts.check_needed or unread:
         overall = LEVEL_CHECK_NEEDED
     else:
         overall = LEVEL_NO_SIGNAL
-    return RiskSummary(overall, counts)
+    return RiskSummary(overall, counts, unread)

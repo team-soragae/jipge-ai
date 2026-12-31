@@ -25,7 +25,16 @@ from app.agent.result_text import ask_missing, explain_error
 from app.agent.tool_inputs import housing_form_to_conditions
 from app.agent.tool_runner import run_tool, today_kst
 from app.api.agent import CamelModel
-from app.api.auth import ANY_MEMBER, owner_of, require_event_owner, subject_from_jwt
+from app.api.auth import (
+    ANY_MEMBER,
+    owner_of,
+    require_event_owner,
+    subject_from_request,
+    user_cookies,
+)
+from app.api.auth import (
+    subject_from_jwt as subject_from_jwt,  # contract/member.py가 여기서 가져간다
+)
 from app.api.streams import publish_event, read_events, start_events
 from app.clients import spring
 from app.core.exceptions import ExternalAPIError, JipgeError
@@ -144,7 +153,7 @@ async def start_run(message: str, owner: str = ANY_MEMBER) -> tuple[str, str]:
 
     탭 실행과 등기부 분석 진행(documents.py)이 같이 쓴다. 202 응답보다 먼저 불러야 한다:
     그래야 화면이 바로 GET /runs/{runId}/events를 열어도 Stream이 있다.
-    사용자 확인(subject_from_jwt)은 이 함수보다 먼저 한다. 401이면 Stream을 만들지 않는다.
+    사용자 확인은 이 함수보다 먼저 한다. 401이면 Stream을 만들지 않는다.
     owner(owner_of(subject))를 넘기면 그 사용자만 이벤트를 볼 수 있다.
     """
     # TODO: runId 형식은 명세에 없다 (확인 필요). turnId처럼 run_ + ULID로 둔다.
@@ -167,21 +176,22 @@ async def create_run(
     request: Request,
     background_tasks: BackgroundTasks,
 ) -> CreateRunResponse:
-    """탭 실행을 접수하고 실행 이벤트를 받을 주소를 돌려준다. 로그인 쿠키가 없으면 401."""
+    """탭 실행을 접수하고 실행 이벤트를 받을 주소를 돌려준다. 회원·비회원 쿠키가 없으면 401."""
     # Stream을 만들기 전에 사용자를 확인한다. 401이면 run:* 키가 생기지 않는다
-    token = request.cookies.get(spring.get_spring_settings().session_cookie_name)
-    subject = await subject_from_jwt(token)
-    # 실행 토큰을 받는다. 약관 동의 전이면 Spring이 403을 주고 그대로 화면에 간다
-    accepted = await spring.accept_run(token)
+    await subject_from_request(request)
+    # 실행 토큰을 받는다. 약관 동의 전 403, 비회원 만료 410은 그대로 화면에 간다
+    token, guest_id = user_cookies(request)
+    accepted = await spring.accept_run(token, guest_id=guest_id)
 
-    run_id, key = await start_run("결과를 계산하고 있어요", owner_of(subject))
+    # 비회원 쿠키는 꾸밀 수 있다. 쿠키 값이 아니라 Spring이 확인한 사용자를 주인으로 저장한다
+    run_id, key = await start_run("결과를 계산하고 있어요", owner_of(accepted["subject"]))
     background_tasks.add_task(_run_tool, key, tool, body, accepted)
 
     return CreateRunResponse(run_id=run_id, events_url=f"/ai/v1/runs/{run_id}/events")
 
 
 async def require_run_access(run_id: str, request: Request) -> str:
-    """본인 실행인지 확인하고 이벤트 키를 돌려준다. 로그인 안 함 401, 없음 404, 남의 실행 403.
+    """본인 실행인지 확인하고 이벤트 키를 돌려준다. 쿠키 없음 401, 없음 404, 남의 실행 403.
 
     SSE 응답이 시작되면 상태 코드를 바꿀 수 없어서, 엔드포인트와 따로 두고 시작 전에 확인한다.
     """

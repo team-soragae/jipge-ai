@@ -11,11 +11,13 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
+from starlette.requests import Request
 
 from app.api import auth
-from app.api.auth import SessionExpiredError, verify_session_jwt
+from app.api.auth import LoginRequiredError, SessionExpiredError, verify_session_jwt
 from app.clients import jwks
 from app.clients.jwks import UpstreamUnavailableError
+from app.domains.contract.member import require_member
 
 # 명세 값 (API 명세 v2.1 28행). 앱에서는 SpringSettings에서 읽는다
 ISSUER = "jipge-backend"
@@ -265,3 +267,12 @@ def test_run_with_malformed_cookie_returns_session_expired(client: TestClient, f
     assert res.status_code == 401
     assert res.json()["code"] == "SESSION_EXPIRED"
     assert fake_jwks["count"] == 0
+
+
+@pytest.mark.anyio
+async def test_risk_analysis_rejects_guest_cookie():
+    """17. 위험분석은 회원 전용이다. 비회원 쿠키만 있으면 401 LOGIN_REQUIRED."""
+    request = Request({"type": "http", "headers": [(b"cookie", b"guest=g_1")]})
+
+    with pytest.raises(LoginRequiredError):
+        await require_member(request)
