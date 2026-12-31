@@ -19,6 +19,12 @@ from ulid import ULID
 from app.agent.cards import build_policy_card, build_region_card
 from app.agent.condition_text import add_condition_text, describe_start
 from app.agent.conditions import apply_start_conditions, drop_conditions, update_state
+from app.agent.follow_up import (
+    ask_if_change,
+    continue_region,
+    explain_unused_rent,
+    follows_region_card,
+)
 from app.agent.intent import TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm
 from app.agent.result_text import (
@@ -117,7 +123,7 @@ def _split_tokens(text: str) -> list[str]:
 
 async def _answer_message(
     key: str,
-    saved_state: dict[str, Any],
+    turn: dict[str, Any],
     text: str,
     components: list[dict[str, Any]],
     results: list[dict[str, Any]],
@@ -126,7 +132,14 @@ async def _answer_message(
 
     보낸 card와 결과는 components·results에 넣는다. 도중에 실패해도 실패 보고에 남기 위해서다.
     """
+    saved_state = turn["state"]
     intent = await extract_intent(text, get_intent_llm())
+    if follows_region_card(turn.get("recentMessages")):
+        question = ask_if_change(text, intent)
+        if question:
+            return question, saved_state
+        # 조건을 저장하기 전에 정한다. 작업이 없으면 조건도 저장하지 않는다
+        intent = continue_region(intent)
     # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
     state = update_state(saved_state, text, intent)
     handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
@@ -161,6 +174,9 @@ async def _answer_message(
         elif run:
             # Tool을 부르지 않았으니 카드도 저장할 결과도 없다(공통 계약 7.4절)
             answer = ask_missing(run.result["missing_fields"])
+    unused_rent = explain_unused_rent(text, intent, state)
+    if unused_rent:
+        answer = f"{answer}\n{unused_rent}"
     answer = add_condition_text(answer, saved_state, text, intent)
     return answer, state
 
@@ -182,9 +198,7 @@ async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> No
             state = apply_start_conditions(turn["state"], submitted)
             answer = describe_start(submitted)
         else:
-            answer, state = await _answer_message(
-                key, turn["state"], turn_input.text, components, results
-            )
+            answer, state = await _answer_message(key, turn, turn_input.text, components, results)
         for piece in _split_tokens(answer):
             await asyncio.sleep(TOKEN_DELAY_SECONDS)
             await publish_event(key, "token", {"text": piece})

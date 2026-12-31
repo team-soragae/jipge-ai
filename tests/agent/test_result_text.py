@@ -31,7 +31,7 @@ def result(status: str, relax: list[Any] | None = None) -> dict[str, Any]:
     "tool_name, tool_result, expected",
     [
         (HOUSING, result("OK"), "찾았어요"),
-        (HOUSING, result("NO_RESULT", [SUGGESTION]), "카드에서 바꿔 볼 조건"),
+        (HOUSING, result("NO_RESULT", [SUGGESTION]), "바꿔 볼 조건: 최대 통근 50분이면 3곳"),
         (HOUSING, result("NO_RESULT"), "예산이나 통근 조건을 바꿔"),
         (POLICY, result("OK"), "자격을 확인했어요"),
         (POLICY, result("NEED_MORE_INFO"), "조건이 더 필요해요"),
@@ -73,9 +73,16 @@ def test_every_required_condition_has_name() -> None:
     assert "직장 위치" in text and "거래 유형" in text
 
 
-@pytest.mark.parametrize("status, found", [("OK", "찾았어요"), ("NO_RESULT", "찾아봤어요")])
-def test_assumed_rent_type_text_follows_status(status: str, found: str) -> None:
-    """결과가 없으면 월세로 "찾았어요"라고 말하지 않는다."""
+def test_unknown_suggestion_is_not_promised() -> None:
+    """문장으로 못 적는 제안만 있으면 제안이 있다고 말하지 않는다."""
+    unknown = {**SUGGESTION, "path": "conditions.unknown"}
+    text = describe_result(HOUSING, result("NO_RESULT", [unknown]))
+    assert "바꿔 볼 조건" not in text and "예산이나 통근 조건을 바꿔" in text
+
+
+@pytest.mark.parametrize("status", ["OK", "NO_RESULT"])
+def test_assumed_rent_type_is_not_in_text(status: str) -> None:
+    """월세 금액을 말한 사용자에게 거래 유형을 말하지 않았다고 하지 않는다."""
     assumed = [{"reason_code": "ADAPTER_DERIVED_MONTHLY_RENT"}]
     text = describe_result(HOUSING, {**result(status), "assumptions": assumed})
-    assert text.endswith(f"월세로 {found}.")
+    assert text == describe_result(HOUSING, result(status))
