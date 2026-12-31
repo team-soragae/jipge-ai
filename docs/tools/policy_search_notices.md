@@ -51,11 +51,13 @@
 
 `LIST_NOTICES`:
 
-1. 코드 중복 제거
-2. 모집 중 또는 30일 안에 시작하는 공고 조회
-3. 구별 최대 3건, 마감 임박순
-4. 없으면 최근 공고와 다음 모집 예상 시기
-5. 서울 전체 공고 포함
+1. 코드 중복 제거. 서울 25개 구 코드가 아니면 `POLICY_INVALID_DISTRICT_CODE`
+2. 모집 중 또는 30일 안에 시작하는 공고 조회. 상태는 저장값 대신 기준일(`evaluation_date`)과 접수 기간으로 다시 계산한다(상시 모집·기간 없는 공고는 저장값)
+3. 구별 최대 3건, 마감 임박순(마감일 없는 공고는 뒤, 같으면 시작일·ID순)
+4. 없으면 가장 최근 공고 1건(`is_previous=true`)과 다음 모집 예상 달(`expected_next_month`: 공고일의 같은 달을 해마다 더해 기준일 달 이후가 되는 첫 달)
+5. 서울 전체 공고(`district` NULL)는 구마다 반복하지 않고 마지막에 한 묶음(최대 3건, 같은 대체 규칙)으로 넣는다
+6. `district_codes`가 비면 모집 중 공고가 있는 구만 코드순으로 보여 주고, 구별 최근 공고 대체는 하지 않는다
+7. 결과 순서: 요청한 구 순서 → 서울 전체
 
 `SEARCH_PASSAGES`:
 
@@ -65,7 +67,7 @@
 4. 근거가 없으면 `NO_RESULT`
 
 - `rule_version`: 사용하지 않으면 `null`
-- `data_version`: 공고·인덱스 snapshot
+- `data_version`: 목록은 `notices:<가장 최근 수집일 YYYY-MM-DD>`(공고 없으면 `null`), 검색은 `<청크 버전>:<임베딩 모델>`(예: `chunk-v1:text-embedding-3-small`)
 
 ## 6. ToolResult 출력
 
@@ -74,7 +76,7 @@
 | `notices` | `list[Notice]` | 예 | 목록 작업 외에는 `[]` |
 | `passages` | `list[NoticePassage]` | 예 | 검색 작업 외에는 `[]` |
 
-`Notice`: notice ID, 정책 ID, 제목, sigungu code, 접수기간·상태, 이전 공고 여부, 다음 예상 시기, URL.
+`Notice`: `notice_id`, `policy_id`, `provider`, `title`, `district`, `sigungu_code`(서울 전체는 둘 다 `null`), `notice_date`, `apply_start`, `apply_end`, `apply_status`(기준일로 다시 계산), `is_previous`, `expected_next_month`(YYYY-MM, 최근 공고일 때만), `url`.
 
 `NoticePassage`: 원문, 공고명, 페이지·조항·chunk ID, URL. 검색 score는 ToolResult에만 보존 가능하며 Card·LLM에는 제외한다.
 
@@ -105,7 +107,11 @@
 | district_codes 없음 | 서울 전체 조회, 부족 정보 아님 |
 | 원문 문단 검색인데 question 없음 | Adapter 입력 오류, Tool 미호출 |
 
-reason code 예시: `POLICY_NO_ACTIVE_NOTICE`, `POLICY_USING_PREVIOUS_NOTICE`, `POLICY_NO_SUPPORTING_PASSAGE`.
+| reason code | severity | 조건 |
+| --- | --- | --- |
+| `POLICY_USING_PREVIOUS_NOTICE` | INFO | 한 묶음이라도 최근 공고로 대신 보여 줌 |
+| `POLICY_NO_ACTIVE_NOTICE` | INFO | 요청한 구 중 공고가 하나도 없는 구가 있거나, 결과가 0건(`NO_RESULT`) |
+| `POLICY_NO_SUPPORTING_PASSAGE` | INFO | 원문 검색 결과 0건(`NO_RESULT`) |
 
 ## 10. 오류와 실행 정책
 
@@ -136,9 +142,9 @@ reason code 예시: `POLICY_NO_ACTIVE_NOTICE`, `POLICY_USING_PREVIOUS_NOTICE`, `
 }
 ```
 
-- [ ] 구별 최대 3건·마감 임박순
-- [ ] 서울 전체 공고 중복 제거
-- [ ] 최근 공고·예상 시기 대체 안내
+- [x] 구별 최대 3건·마감 임박순
+- [x] 서울 전체 공고 중복 제거
+- [x] 최근 공고·예상 시기 대체 안내
 - [ ] 원문 문단 Recall@5 평가
 - [ ] 근거 없는 답변 방지
 - [ ] `[담당자 확인 필요]` top-k·일반 공고 범위
