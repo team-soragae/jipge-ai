@@ -80,9 +80,9 @@ def test_unknown_suggestion_is_not_promised() -> None:
     assert "바꿔 볼 조건" not in text and "예산이나 통근 조건을 바꿔" in text
 
 
-@pytest.mark.parametrize("status, found", [("OK", "찾았어요"), ("NO_RESULT", "찾아봤어요")])
-def test_assumed_rent_type_text_follows_status(status: str, found: str) -> None:
-    """결과가 없으면 월세로 "찾았어요"라고 말하지 않는다."""
+@pytest.mark.parametrize("status", ["OK", "NO_RESULT"])
+def test_assumed_rent_type_is_not_in_text(status: str) -> None:
+    """월세 금액을 말한 사용자에게 거래 유형을 말하지 않았다고 하지 않는다."""
     assumed = [{"reason_code": "ADAPTER_DERIVED_MONTHLY_RENT"}]
     text = describe_result(HOUSING, {**result(status), "assumptions": assumed})
-    assert text.endswith(f"월세로 {found}.")
+    assert text == describe_result(HOUSING, result(status))

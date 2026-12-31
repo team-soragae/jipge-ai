@@ -414,14 +414,17 @@ async def test_run_turn_asks_when_condition_is_missing(run_turn_calls, monkeypat
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("housing, told", [(None, True), ({"rentTypes": ["MONTHLY"]}, False)])
-async def test_run_turn_tells_assumed_rent_type(run_turn_calls, housing, told) -> None:
-    """거래 유형을 코드가 월세로 정했을 때만 알린다."""
+@pytest.mark.parametrize("housing, assumed", [(None, True), ({"rentTypes": ["MONTHLY"]}, False)])
+async def test_run_turn_records_assumed_rent_type(run_turn_calls, housing, assumed) -> None:
+    """거래 유형을 코드가 월세로 정하면 답변에는 쓰지 않고 저장하는 결과에만 남긴다."""
     state = {"conditions": {**READY_STATE["conditions"], "housing": housing}}
 
     await run_message({**TURN, "state": state}, "동네 추천해줘")
 
-    assert ("월세로 찾았어요" in run_turn_calls["answer"][0]) == told
+    [result] = run_turn_calls["results"][0]
+    codes = [a["reason_code"] for a in result["output"]["assumptions"]]
+    assert ("ADAPTER_DERIVED_MONTHLY_RENT" in codes) == assumed
+    assert "거래 유형" not in run_turn_calls["answer"][0]
 
 
 @pytest.mark.anyio
