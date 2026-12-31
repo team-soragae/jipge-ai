@@ -56,7 +56,7 @@ def valkey(monkeypatch: pytest.MonkeyPatch) -> FakeValkey:
 def turn_url(client, valkey, monkeypatch: pytest.MonkeyPatch) -> str:
     """회원 1이 만든 턴의 이벤트 주소."""
 
-    async def fake_accept(*args: Any) -> dict[str, Any]:
+    async def fake_accept(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return {"turnId": "t_1", "subject": {"type": "MEMBER", "id": "1"}}
 
     async def fake_run(key: str, *args: Any) -> None:
@@ -73,7 +73,7 @@ def turn_url(client, valkey, monkeypatch: pytest.MonkeyPatch) -> str:
 def run_url(client, valkey, monkeypatch: pytest.MonkeyPatch) -> str:
     """회원 1이 만든 탭 실행의 이벤트 주소."""
 
-    async def fake_accept(jwt: str | None) -> dict[str, Any]:
+    async def fake_accept(jwt: str | None, guest_id: str | None) -> dict[str, Any]:
         return {"runToken": "run-token", "subject": {"type": "MEMBER", "id": "1"}}
 
     async def fake_run(key: str, *args: Any) -> None:
@@ -91,10 +91,13 @@ def url(request: pytest.FixtureRequest) -> str:
     return request.getfixturevalue(request.param)
 
 
-def login(client, token: str | None) -> None:
+def login(client, token: str | None, guest_id: str | None = None) -> None:
+    settings = spring.get_spring_settings()
     client.cookies.clear()
     if token:
-        client.cookies.set(spring.get_spring_settings().session_cookie_name, token)
+        client.cookies.set(settings.session_cookie_name, token)
+    if guest_id:
+        client.cookies.set(settings.guest_cookie_name, guest_id)
 
 
 def test_owner_can_read_events(client, url) -> None:
@@ -130,6 +133,32 @@ def test_guest_with_same_id_is_not_owner(client, valkey, url) -> None:
     assert client.get(url).status_code == 403
 
 
+@pytest.mark.parametrize(
+    "token, guest_id, status, code",
+    [
+        (None, "g_1", 200, None),
+        (None, "g_2", 403, "FORBIDDEN_RESOURCE"),
+        ("member-1", "g_1", 403, "FORBIDDEN_RESOURCE"),
+        ("expired", "g_1", 401, "SESSION_EXPIRED"),
+        (None, None, 401, "LOGIN_REQUIRED"),
+    ],
+    ids=["본인", "다른비회원", "회원", "만료된회원", "쿠키없음"],
+)
+def test_guest_events_are_visible_to_that_guest_only(
+    client, valkey, url, token, guest_id, status, code
+) -> None:
+    """세션 쿠키가 있으면 항상 회원이다. 만료돼도 비회원으로 바뀌지 않는다."""
+    [owner_key] = [key for key in valkey.data if key.endswith(":owner")]
+    valkey.data[owner_key] = "GUEST:g_1"
+
+    login(client, token, guest_id)
+    response = client.get(url)
+
+    assert response.status_code == status
+    if code:
+        assert response.json()["code"] == code
+
+
 def test_unknown_owner_is_blocked(client, valkey, url) -> None:
     """누가 만들었는지 저장되지 않은 이벤트는 보여 주지 않는다."""
     [owner_key] = [key for key in valkey.data if key.endswith(":owner")]
@@ -156,6 +185,8 @@ async def test_run_without_owner_needs_login(client, valkey) -> None:
     assert client.get(path).status_code == 200
     login(client, None)
     assert client.get(path).status_code == 401
+    login(client, None, guest_id="g_1")  # 위험분석은 회원 전용이다
+    assert client.get(path).status_code == 403
 
 
 @pytest.mark.anyio

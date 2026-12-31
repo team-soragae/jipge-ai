@@ -2,7 +2,7 @@
 
 턴을 접수하고(POST), 턴 이벤트를 SSE로 보낸다(GET). 이벤트는 Valkey Streams를 거친다.
 Gemini로 Task를 고르고(실패하면 키워드) 대화 조건으로 Tool을 실행해 카드를 보낸다.
-Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 사용자 JWT는 세션 쿠키에서 꺼내 넘긴다.
+Spring 내부 API(턴 접수·완료·실패)는 진짜로 부른다. 회원 JWT나 비회원 ID는 쿠키에서 꺼내 넘긴다.
 """
 
 import asyncio
@@ -29,7 +29,7 @@ from app.agent.result_text import (
 )
 from app.agent.start_conditions import StartConditions
 from app.agent.tool_runner import run_tool, today_kst
-from app.api.auth import owner_of, require_event_owner
+from app.api.auth import client_ip, owner_of, require_event_owner, user_cookies
 from app.api.streams import publish_event, read_events, start_events
 from app.clients import spring
 from app.core.exceptions import JipgeError
@@ -257,13 +257,20 @@ async def create_turn(
     나머지 이벤트(card → token 조각들 → done)는 응답 뒤에 _run_turn이 넣는다.
     status를 202 전에 넣어야 GET이 키 없음(404)을 받지 않는다. 첫 status 3초 이내(명세 4.2).
     """
-    # 세션 쿠키의 JWT를 Bearer로 넘긴다. 없으면 None → Spring이 401을 주고 그대로 화면에 간다
-    # jwt는 로그에 남기지 않는다(common.md 6절)
-    jwt = request.cookies.get(spring.get_spring_settings().session_cookie_name)
+    # 회원인지 비회원인지는 Spring이 정한다. 쿠키가 둘 다 없으면 401이 그대로 화면에 간다
+    # jwt·비회원 ID·IP는 로그에 남기지 않는다(common.md 6절)
+    jwt, guest_id = user_cookies(request)
     # turnId는 Spring이 만든다(테이블 정의서 128행). input은 camelCase dict로 보낸다
     # 보내지 않은 항목은 뺀다. null(지움)과 구분하기 위해서다
     input_ = body.input.model_dump(by_alias=True, exclude_unset=True)
-    turn = await spring.accept_turn(conversation_id, body.client_message_id, input_, jwt)
+    turn = await spring.accept_turn(
+        conversation_id,
+        body.client_message_id,
+        input_,
+        jwt,
+        guest_id=guest_id,
+        client_ip=client_ip(request),
+    )
     turn_id = turn["turnId"]
     key = TURN_EVENTS_KEY.format(turn_id=turn_id)
 
@@ -276,7 +283,7 @@ async def create_turn(
 
 
 async def require_turn_access(turn_id: str, request: Request) -> str:
-    """본인 턴인지 확인하고 이벤트 키를 돌려준다. 로그인 안 함 401, 없음 404, 남의 턴 403.
+    """본인 턴인지 확인하고 이벤트 키를 돌려준다. 쿠키 없음 401, 없음 404, 남의 턴 403.
 
     SSE 응답이 시작된 뒤에는 상태 코드를 바꿀 수 없다.
     그래서 엔드포인트보다 먼저 도는 의존성(Depends)에서 확인한다.

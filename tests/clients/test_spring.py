@@ -92,6 +92,52 @@ async def test_accept_run_sends_api_token_and_jwt(sent, use_tokens) -> None:
 
 
 @pytest.mark.anyio
+async def test_guest_turn_sends_guest_id_and_ip(sent, use_tokens) -> None:
+    use_tokens(API_TOKEN, WORKER_TOKEN)
+
+    await spring.accept_turn("c_1", "m_1", {}, None, guest_id="g_1", client_ip="203.0.113.7")
+
+    headers = sent[0].headers
+    assert headers["X-Service-Token"] == API_TOKEN
+    assert headers["X-Guest-Id"] == "g_1"
+    assert headers["X-Client-IP"] == "203.0.113.7"
+    assert "Authorization" not in headers
+
+
+@pytest.mark.anyio
+async def test_guest_run_sends_guest_id(sent, use_tokens) -> None:
+    use_tokens(API_TOKEN, WORKER_TOKEN)
+
+    await spring.accept_run(None, guest_id="g_1")
+
+    assert sent[0].headers["X-Guest-Id"] == "g_1"
+    assert "Authorization" not in sent[0].headers
+
+
+@pytest.mark.anyio
+async def test_member_request_does_not_send_guest_headers(sent, use_tokens) -> None:
+    # 로그인해도 비회원 쿠키는 남아 있다. 회원이면 비회원 ID와 IP를 보내지 않는다
+    use_tokens(API_TOKEN, WORKER_TOKEN)
+
+    await spring.accept_turn("c_1", "m_1", {}, "user-jwt", guest_id="g_1", client_ip="203.0.113.7")
+    await spring.accept_run("user-jwt", guest_id="g_1")
+
+    for request in sent:
+        assert request.headers["Authorization"] == "Bearer user-jwt"
+        assert "X-Guest-Id" not in request.headers
+        assert "X-Client-IP" not in request.headers
+
+
+@pytest.mark.parametrize(
+    "session, guest", [("session", "guest"), ("__Host-session", "__Host-guest")]
+)
+def test_guest_cookie_name_follows_session_cookie(session, guest) -> None:
+    settings = spring.SpringSettings(_env_file=None, session_cookie_name=session)
+
+    assert settings.guest_cookie_name == guest
+
+
+@pytest.mark.anyio
 async def test_complete_run_sends_worker_and_run_token(sent, use_tokens) -> None:
     use_tokens(API_TOKEN, WORKER_TOKEN)
 

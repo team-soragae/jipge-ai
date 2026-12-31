@@ -19,6 +19,7 @@ from app.api.agent import (
     _run_turn,
     _split_tokens,
 )
+from app.clients import spring
 from app.domains.housing.workplace import HousingAddressOutOfRangeError
 from app.schemas.tool_result import ToolResult
 from app.tools.mock_results import load_mock_result
@@ -504,7 +505,9 @@ def accepted(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """턴 접수 API를 부를 수 있게 하고, Spring에 보낸 input을 모은다."""
     inputs: list[dict[str, Any]] = []
 
-    async def fake_accept(conversation_id: str, message_id: str, input_: dict, jwt: str | None):
+    async def fake_accept(
+        conversation_id: str, message_id: str, input_: dict, jwt: str | None, **guest: Any
+    ):
         inputs.append(input_)
         return {**TURN, "subject": {"type": "MEMBER", "id": "1"}}
 
@@ -555,3 +558,39 @@ def test_create_turn_rejects_invalid_start_card(client, accepted, conditions) ->
 
     assert post_turn(client, turn_input).status_code == 422
     assert accepted == []
+
+
+@pytest.mark.parametrize(
+    "headers, ip",
+    [
+        ({"X-Real-IP": "203.0.113.7", "X-Forwarded-For": "198.51.100.1"}, "203.0.113.7"),
+        ({"X-Forwarded-For": "198.51.100.1"}, "testclient"),
+    ],
+    ids=["Nginx", "직접-접속"],
+)
+def test_create_turn_passes_guest_to_spring(client, accepted, monkeypatch, headers, ip) -> None:
+    """비회원 ID와 IP를 넘긴다. 사용자가 꾸밀 수 있는 X-Forwarded-For는 쓰지 않는다."""
+    sent: list[Any] = []
+
+    async def fake_accept(*args: Any, guest_id: str | None, client_ip: str | None):
+        sent.append((args[3], guest_id, client_ip))
+        return {**TURN, "subject": {"type": "GUEST", "id": "g_1"}}
+
+    monkeypatch.setattr(agent.spring, "accept_turn", fake_accept)
+    client.cookies.set(spring.get_spring_settings().guest_cookie_name, "g_1")
+    client.headers.update(headers)
+
+    assert post_turn(client, {"type": "message", "text": "안녕"}).status_code == 202
+    assert sent == [(None, "g_1", ip)]
+
+
+@pytest.mark.parametrize("status, code", [(429, "QUOTA_EXCEEDED"), (410, "GUEST_EXPIRED")])
+def test_guest_rejection_reaches_screen(client, accepted, monkeypatch, status, code) -> None:
+    async def rejected(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise spring.SpringError(status, code, "안내 문구")
+
+    monkeypatch.setattr(agent.spring, "accept_turn", rejected)
+    response = post_turn(client, {"type": "message", "text": "안녕"})
+
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    assert response.json()["message"] == "안내 문구"
