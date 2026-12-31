@@ -259,3 +259,66 @@ def test_unsafe_cookie_is_rejected_before_spring(
     response = client.post(f"/ai/v1/{path}", json=body, headers={"Cookie": cookie.encode()})
 
     assert (response.status_code, response.json()["code"]) == (status, code)
+
+
+@pytest.fixture
+def replay(client, valkey, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """재전송을 보내는 함수와, 실패 보고한 턴·AI 실행 기록. Valkey에는 아직 이벤트가 없다."""
+    calls: dict[str, Any] = {"failed": [], "runs": []}
+
+    async def fake_accept(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        subject = {"type": "MEMBER", "id": "1"}
+        return {"turnId": "t_1", "turnToken": "token", "subject": subject, "replayed": True}
+
+    async def fake_fail(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
+        calls["failed"].append(turn_id)
+
+    async def fake_run(*args: Any) -> None:
+        calls["runs"].append(args)
+
+    monkeypatch.setattr(agent.spring, "accept_turn", fake_accept)
+    monkeypatch.setattr(agent.spring, "fail_turn", fake_fail)
+    monkeypatch.setattr(agent, "_run_turn", fake_run)
+    monkeypatch.setattr(streams, "EVENTS_WAIT_SECONDS", 0.03)
+    monkeypatch.setattr(streams, "EVENTS_CHECK_SECONDS", 0.01)
+    login(client, "member-1")
+    body = {"clientMessageId": "c_1", "input": {"type": "message", "text": "안녕"}}
+    calls["send"] = lambda: client.post("/ai/v1/conversations/c_1/turns", json=body)
+    return calls
+
+
+def test_replay_without_events_ends_the_turn(replay) -> None:
+    """첫 요청이 이벤트를 만들기 전에 끊겼으면, 열 수 없는 주소를 주지 않고 턴을 끝낸다."""
+    response = replay["send"]()
+
+    assert (response.status_code, response.json()["code"]) == (503, "UPSTREAM_UNAVAILABLE")
+    assert (replay["failed"], replay["runs"]) == (["t_1"], [])
+
+
+def test_replay_waits_for_first_request(client, valkey, replay, monkeypatch) -> None:
+    """첫 요청이 이벤트를 만드는 중이면 기다린다. 정상 턴을 실패로 만들지 않는다."""
+    checks: list[str] = []
+
+    async def appears_later(key: str) -> int:
+        checks.append(key)
+        return int(len(checks) >= 3)
+
+    monkeypatch.setattr(valkey, "exists", appears_later)
+    response = replay["send"]()
+
+    assert response.status_code == 202
+    assert response.json()["eventsUrl"] == "/ai/v1/turns/t_1/events"
+    assert (replay["failed"], replay["runs"], len(checks)) == ([], [], 3)
+
+
+def test_replay_does_not_fail_turn_when_valkey_is_down(valkey, replay, monkeypatch) -> None:
+    """이벤트가 있는지 모르면 턴을 끝내지 않는다. 첫 요청이 실행 중일 수 있다."""
+
+    async def down(*args: Any) -> None:
+        raise RedisConnectionError("down")
+
+    monkeypatch.setattr(valkey, "exists", down)
+    response = replay["send"]()
+
+    assert response.status_code == 503
+    assert (replay["failed"], replay["runs"]) == ([], [])

@@ -607,7 +607,7 @@ def test_guest_rejection_reaches_screen(
 
 @pytest.fixture
 def started(accepted, monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """이벤트 시작과 AI 실행을 부른 순서대로 모은다."""
+    """이벤트 시작과 AI 실행을 부른 순서대로 모은다. 재전송이면 이벤트가 있다고 본다."""
     calls: list[str] = []
 
     async def fake_start(*args: Any) -> None:
@@ -616,6 +616,10 @@ def started(accepted, monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def fake_run(*args: Any) -> None:
         calls.append("run_turn")
 
+    async def events_exist(key: str) -> bool:
+        return True
+
+    monkeypatch.setattr(agent, "wait_for_events", events_exist)
     monkeypatch.setattr(agent, "start_events", fake_start)
     monkeypatch.setattr(agent, "_run_turn", fake_run)
     return calls

@@ -30,8 +30,9 @@ from app.agent.result_text import (
 from app.agent.start_conditions import StartConditions
 from app.agent.tool_runner import run_tool, today_kst
 from app.api.auth import client_ip, owner_of, require_event_owner, user_cookies
-from app.api.streams import publish_event, read_events, start_events
+from app.api.streams import publish_event, read_events, start_events, wait_for_events
 from app.clients import spring
+from app.clients.jwks import UpstreamUnavailableError
 from app.core.exceptions import JipgeError
 
 router = APIRouter(tags=["agent"])
@@ -286,7 +287,12 @@ async def create_turn(
     # 질문 횟수에 세지 않으므로, 실행하면 한도 없이 LLM을 부를 수 있다
     # replayed가 없으면(backend#65 배포 전) 새 턴으로 본다
     if turn.get("replayed", False):
-        return response
+        if await wait_for_events(key):
+            return response
+        # 첫 요청이 이벤트를 만들기 전에 끊겼거나, 보관 시간(10분)이 지났다. 202를 주면 화면이
+        # 404만 받는다. 실행 중으로 남은 턴을 끝내 새 질문을 받게 한다(끝난 턴이면 Spring이 무시)
+        await _report_failure(turn, [], [])
+        raise UpstreamUnavailableError()
 
     first_status = {"phase": "STARTED", "message": "답변을 준비하고 있어요"}
     try:
