@@ -34,8 +34,9 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.base import DB_SCHEMA, Base
 from app.domains.policy.schemas import ApplicationStatus
 
-# 공고문 임베딩 (테이블 정의서 19절, jipge-docs #67). 바꾸면 차원을 고치고 전체를 다시 임베딩한다.
-EMBEDDING_MODEL = "text-embedding-3-small"
+# 공고문 임베딩 (테이블 정의서 19절). 팀 공통으로 Gemini를 쓴다(계약 도메인과 같은 모델·차원).
+# 바꾸면 차원을 고치고 전체를 다시 임베딩한다.
+EMBEDDING_MODEL = "gemini-embedding-001"
 EMBEDDING_DIM = 1536
 
 

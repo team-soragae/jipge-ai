@@ -8,18 +8,17 @@ P0 범위는 공고 2건이다(서울시 청년월세, 국토부 청년월세). 
 PDF 원본은 레포에 넣지 않는다. 각자 받은 PDF가 있는 폴더를 --pdf-dir로 준다.
 파일 이름으로 찾으므로 하위 폴더에 있어도 된다.
 
-임베딩은 유료 호출이다. 공급자는 --provider로 고른다(기본 openai, 단가는 embedding.PROVIDERS).
+임베딩은 유료 호출이다(Gemini gemini-embedding-001, 단가는 embedding.PROVIDERS).
 먼저 --dry-run으로 청크 수와 토큰 수(예상 금액)를 확인하고, 확인받은 뒤 실행한다.
 
 실행 예:
     uv run python -m app.domains.policy.batch.ingest_notices --pdf-dir "<PDF 폴더>" --dry-run
-    uv run python -m app.domains.policy.batch.ingest_notices \
-        --pdf-dir "<PDF 폴더>" --provider openai
+    uv run python -m app.domains.policy.batch.ingest_notices --pdf-dir "<PDF 폴더>"
 
 다시 실행하면 같은 공고의 청크를 지우고 새로 넣는다(공고 행은 갱신).
 
 모델 비교(embedding_cache 참고):
-    --store cache   DB는 그대로 두고 비교용 파일에만 저장 (예: Gemini)
+    --store cache   DB는 그대로 두고 비교용 파일에만 저장
     --store both    DB와 파일 둘 다 (기본)
     --export-db     DB에 이미 있는 벡터를 파일로 꺼낸다. API를 부르지 않아 비용 없음
 """
@@ -46,7 +45,6 @@ from app.domains.policy.chunking import CHUNK_VERSION, Chunk, HeadingRule, chunk
 from app.domains.policy.embedding import (
     PROVIDERS,
     Embedder,
-    EmbeddingProvider,
     embedding_input,
     make_embedder,
 )
@@ -406,13 +404,6 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="청크·토큰 수만 보고 끝낸다")
     parser.add_argument("--dump", type=Path, help="청크를 JSONL로 저장(확인용, 커밋 금지)")
     parser.add_argument(
-        "--provider",
-        type=EmbeddingProvider,
-        choices=list(EmbeddingProvider),
-        default=EmbeddingProvider.OPENAI,
-        help="임베딩 공급자 (기본 openai)",
-    )
-    parser.add_argument(
         "--store",
         choices=["both", "db", "cache"],
         default="both",
@@ -437,7 +428,7 @@ def main() -> None:
         )
     tokens = count_tokens(all_texts)
     for provider, ps in PROVIDERS.items():
-        # Gemini는 토크나이저가 달라 cl100k 기준 근사값이다
+        # Gemini 토크나이저와 달라 cl100k 기준 근사값이다
         logger.info(
             "예상 사용량 %s(%s): %s", provider, ps.model, cost_line(tokens, ps.price_per_1m_usd)
         )
@@ -455,7 +446,7 @@ def main() -> None:
         path = asyncio.run(export_db_to_cache(plan))
         logger.info("DB 벡터를 %s에 저장 (API 호출 없음)", path)
         return
-    embedder = make_embedder(args.provider)
+    embedder = make_embedder()
     total = asyncio.run(
         embed_and_save(
             plan,
@@ -464,8 +455,8 @@ def main() -> None:
             to_cache=args.store in ("both", "cache"),
         )
     )
-    price = PROVIDERS[args.provider].price_per_1m_usd
-    logger.info("전체 실제 사용량 %s: %s", args.provider, cost_line(total, price))
+    price = PROVIDERS[embedder.provider].price_per_1m_usd
+    logger.info("전체 실제 사용량 %s: %s", embedder.provider, cost_line(total, price))
 
 
 if __name__ == "__main__":

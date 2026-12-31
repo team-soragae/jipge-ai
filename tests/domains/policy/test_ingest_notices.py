@@ -1,4 +1,4 @@
-"""공고문 적재 배치 테스트. PDF·DB·OpenAI 없이 설정과 순수 함수만 확인한다. (ai #53, REQ-035)"""
+"""공고문 적재 배치 테스트. PDF·DB·임베딩 API 없이 설정과 순수 함수만 확인한다. (ai #53, REQ-035)"""
 
 from dataclasses import replace
 from datetime import date
