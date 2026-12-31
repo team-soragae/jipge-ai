@@ -167,3 +167,25 @@ def test_service_tokens_are_hidden_in_repr(use_tokens) -> None:
 
     assert API_TOKEN not in text
     assert WORKER_TOKEN not in text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("headers", [{"Retry-After": "3600"}, {}], ids=["있음", "없음"])
+async def test_error_keeps_retry_after(monkeypatch, headers) -> None:
+    """Spring이 보낸 Retry-After를 오류에 담는다. 없으면 만들지 않는다."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = {"code": "QUOTA_EXCEEDED", "detail": "안내 문구"}
+        return httpx.Response(429, headers=headers, json=body)
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        spring.httpx,
+        "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+
+    with pytest.raises(spring.SpringError) as caught:
+        await spring.accept_turn("c_1", "m_1", {}, None, guest_id="g_1", client_ip="203.0.113.7")
+
+    assert (caught.value.status_code, caught.value.headers) == (429, headers)

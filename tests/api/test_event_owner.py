@@ -3,10 +3,12 @@
 from typing import Any
 
 import pytest
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.api import agent, auth, runs, streams
 from app.api.auth import SessionExpiredError
 from app.clients import spring
+from app.clients.jwks import UpstreamUnavailableError
 
 
 class FakeValkey:
@@ -199,3 +201,61 @@ async def test_events_are_not_created_when_owner_is_not_saved(valkey, monkeypatc
     with pytest.raises(ConnectionError):
         await runs.start_run("결과를 계산하고 있어요", "MEMBER:1")
     assert valkey.data == {}
+
+
+@pytest.mark.parametrize("broken", ["exists", "get"])
+def test_valkey_failure_is_503(client, valkey, url, monkeypatch, broken) -> None:
+    """Valkey 장애는 회원·비회원 모두 503이다. 서버 버그(500)로 보이지 않게 한다."""
+
+    async def down(*args: Any) -> None:
+        raise RedisConnectionError("down")
+
+    monkeypatch.setattr(valkey, broken, down)
+    for token, guest_id in [("member-1", None), (None, "g_1")]:
+        login(client, token, guest_id)
+        response = client.get(url)
+        assert (response.status_code, response.json()["code"]) == (503, "UPSTREAM_UNAVAILABLE")
+
+
+@pytest.mark.anyio
+async def test_start_events_failure_is_503(valkey, monkeypatch) -> None:
+    async def down(*args: Any) -> None:
+        raise RedisConnectionError("down")
+
+    monkeypatch.setattr(valkey, "xadd", down)
+
+    with pytest.raises(UpstreamUnavailableError):
+        await runs.start_run("결과를 계산하고 있어요", "MEMBER:1")
+
+
+@pytest.mark.parametrize("path", ["conversations/c_1/turns", "tools/recommend_regions/runs"])
+@pytest.mark.parametrize(
+    "cookie, status, code",
+    [
+        ("guest=g_í", 410, "GUEST_EXPIRED"),
+        ('guest="g_\\015\\012X-Evil: 1"', 410, "GUEST_EXPIRED"),
+        ("session=í", 401, "SESSION_EXPIRED"),
+        ("session=í; guest=g_1", 401, "SESSION_EXPIRED"),
+    ],
+    ids=["비회원", "줄바꿈", "회원", "둘다"],
+)
+def test_unsafe_cookie_is_rejected_before_spring(
+    client, monkeypatch, path, cookie, status, code
+) -> None:
+    """헤더에 넣을 수 없는 쿠키는 500이 아니라 만료 오류다. Spring을 부르지 않는다."""
+
+    async def must_not_call(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("Spring을 부르면 안 된다")
+
+    settings = spring.SpringSettings(_env_file=None, session_cookie_name="session")
+    monkeypatch.setattr(spring, "get_spring_settings", lambda: settings)
+    monkeypatch.setattr(spring, "_post", must_not_call)
+    body = {
+        "clientMessageId": "m_1",
+        "clientRunId": "r_1",
+        "input": {"type": "message", "text": "안녕"},
+    }
+
+    response = client.post(f"/ai/v1/{path}", json=body, headers={"Cookie": cookie.encode()})
+
+    assert (response.status_code, response.json()["code"]) == (status, code)

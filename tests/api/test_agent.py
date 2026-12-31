@@ -20,6 +20,7 @@ from app.api.agent import (
     _split_tokens,
 )
 from app.clients import spring
+from app.clients.jwks import UpstreamUnavailableError
 from app.domains.housing.workplace import HousingAddressOutOfRangeError
 from app.schemas.tool_result import ToolResult
 from app.tools.mock_results import load_mock_result
@@ -584,13 +585,83 @@ def test_create_turn_passes_guest_to_spring(client, accepted, monkeypatch, heade
     assert sent == [(None, "g_1", ip)]
 
 
-@pytest.mark.parametrize("status, code", [(429, "QUOTA_EXCEEDED"), (410, "GUEST_EXPIRED")])
-def test_guest_rejection_reaches_screen(client, accepted, monkeypatch, status, code) -> None:
+@pytest.mark.parametrize(
+    "status, code, retry_after",
+    [(429, "QUOTA_EXCEEDED", "3600"), (410, "GUEST_EXPIRED", None)],
+)
+def test_guest_rejection_reaches_screen(
+    client, accepted, monkeypatch, status, code, retry_after
+) -> None:
+    """오류 코드와 다시 질문할 수 있는 시각(Retry-After)이 화면까지 간다."""
+
     async def rejected(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        raise spring.SpringError(status, code, "안내 문구")
+        raise spring.SpringError(status, code, "안내 문구", retry_after)
 
     monkeypatch.setattr(agent.spring, "accept_turn", rejected)
     response = post_turn(client, {"type": "message", "text": "안녕"})
 
     assert (response.status_code, response.json()["code"]) == (status, code)
     assert response.json()["message"] == "안내 문구"
+    assert response.headers.get("Retry-After") == retry_after
+
+
+@pytest.fixture
+def started(accepted, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """이벤트 시작과 AI 실행을 부른 순서대로 모은다."""
+    calls: list[str] = []
+
+    async def fake_start(*args: Any) -> None:
+        calls.append("start_events")
+
+    async def fake_run(*args: Any) -> None:
+        calls.append("run_turn")
+
+    monkeypatch.setattr(agent, "start_events", fake_start)
+    monkeypatch.setattr(agent, "_run_turn", fake_run)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "extra, expected",
+    [
+        ({"replayed": True}, []),
+        ({"replayed": False}, ["start_events", "run_turn"]),
+        ({}, ["start_events", "run_turn"]),
+    ],
+    ids=["재전송", "새-턴", "필드-없음"],
+)
+def test_replayed_turn_does_not_run_again(client, started, monkeypatch, extra, expected) -> None:
+    """재전송이면 AI를 다시 실행하지 않고 처음과 같은 202를 준다(NFR-029)."""
+
+    async def fake_accept(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        return {**TURN, "subject": {"type": "GUEST", "id": "g_1"}, **extra}
+
+    monkeypatch.setattr(agent.spring, "accept_turn", fake_accept)
+    response = post_turn(client, {"type": "message", "text": "안녕"})
+
+    assert response.status_code == 202
+    assert response.json() == {"turnId": "t_1", "eventsUrl": "/ai/v1/turns/t_1/events"}
+    assert started == expected
+
+
+@pytest.mark.parametrize("report_works", [True, False], ids=["보고-성공", "보고-실패"])
+def test_turn_is_failed_when_events_cannot_start(
+    client, started, monkeypatch, report_works
+) -> None:
+    """이벤트를 시작하지 못하면 턴을 실패로 끝내고 503을 준다. AI는 실행하지 않는다."""
+    failed: list[str] = []
+
+    async def broken_start(*args: Any) -> None:
+        raise UpstreamUnavailableError()
+
+    async def fake_fail(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
+        failed.append(turn_id)
+        if not report_works:
+            raise spring.SpringError(503, "UPSTREAM_UNAVAILABLE", "안내 문구")
+
+    monkeypatch.setattr(agent, "start_events", broken_start)
+    monkeypatch.setattr(agent.spring, "fail_turn", fake_fail)
+    response = post_turn(client, {"type": "message", "text": "안녕"})
+
+    assert (response.status_code, response.json()["code"]) == (503, "UPSTREAM_UNAVAILABLE")
+    assert (failed, started) == (["t_1"], [])

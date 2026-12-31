@@ -8,7 +8,9 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 from fastapi.sse import ServerSentEvent
+from redis.exceptions import RedisError
 
+from app.clients.jwks import UpstreamUnavailableError
 from app.clients.valkey import get_valkey
 
 EVENTS_TTL_SECONDS = 600  # 재연결 대비 보관 10분 (인터페이스 명세 4.4)
@@ -27,11 +29,15 @@ async def start_events(key: str, owner: str, status: dict[str, Any]) -> None:
     """Stream을 만든다. 만든 사용자를 먼저 저장하고 첫 status를 넣는다.
 
     사용자 저장이 실패하면 Stream도 만들지 않는다. 주인을 모르는 이벤트가 생기지 않게 한다.
+    Valkey에 접속하지 못하면 503이다. 잠시 뒤 다시 하면 되는 장애라 500으로 두지 않는다.
     """
     valkey = get_valkey()
-    await valkey.set(OWNER_KEY.format(key=key), owner, ex=OWNER_TTL_SECONDS)
-    await publish_event(key, "status", status)
-    await valkey.expire(key, EVENTS_TTL_SECONDS)
+    try:
+        await valkey.set(OWNER_KEY.format(key=key), owner, ex=OWNER_TTL_SECONDS)
+        await publish_event(key, "status", status)
+        await valkey.expire(key, EVENTS_TTL_SECONDS)
+    except RedisError as exc:
+        raise UpstreamUnavailableError() from exc
 
 
 async def read_events(key: str, last_event_id: str | None) -> AsyncIterator[ServerSentEvent]:

@@ -58,12 +58,19 @@ def get_spring_settings() -> SpringSettings:
 
 
 class SpringError(JipgeError):
-    """Spring이 돌려준 오류. status·code를 그대로 들고 있어 화면에 같은 코드로 넘어간다."""
+    """Spring이 돌려준 오류. status·code를 그대로 들고 있어 화면에 같은 코드로 넘어간다.
 
-    def __init__(self, status_code: int, code: str, message: str) -> None:
+    retry_after는 Spring의 Retry-After 헤더다. 429에 있으면 화면에도 보낸다(API 명세 오류 표).
+    """
+
+    def __init__(
+        self, status_code: int, code: str, message: str, retry_after: str | None = None
+    ) -> None:
         self.status_code = status_code  # 클래스 값(500)을 이 객체만의 값으로 덮는다
         self.code = code
         super().__init__(message)
+        if retry_after:
+            self.headers["Retry-After"] = retry_after
 
 
 async def _post(
@@ -115,7 +122,7 @@ async def _post(
             raise ExternalAPIError("Spring 호출에 실패했습니다") from exc
         code = body.get("code", "SPRING_ERROR")
         detail = body.get("detail", "요청을 처리하지 못했습니다")
-        raise SpringError(response.status_code, code, detail)
+        raise SpringError(response.status_code, code, detail, response.headers.get("Retry-After"))
     # 실패 보고는 200에 본문이 없다(void)
     return response.json() if response.content else {}
 
@@ -131,7 +138,8 @@ async def accept_turn(
     """POST /internal/v1/conversations/{id}/turns → 201.
 
     응답 키: turnId, userMessageId, turnToken, subject, profile, stateVersion, state,
-    recentMessages.
+    recentMessages, replayed.
+    replayed는 같은 clientMessageId로 이미 접수한 턴이면 true다(backend#65).
     subject = {"type": "MEMBER" 또는 "GUEST", "id": 문자열}.
     client_ip는 비회원에게 필수다. Spring이 IP마다 하루 질문 수를 센다.
     401·403·404·409·410(비회원 만료)·422·429(질문 수 초과)는 SpringError로 올라가

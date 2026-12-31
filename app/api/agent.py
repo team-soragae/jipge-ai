@@ -165,6 +165,28 @@ async def _answer_message(
     return answer, state
 
 
+async def _report_failure(
+    turn: dict[str, Any], components: list[dict[str, Any]], results: list[dict[str, Any]]
+) -> None:
+    """Spring에 턴 실패를 알린다. 보고가 실패해도 오류를 올리지 않고 로그만 남긴다."""
+    try:
+        await spring.fail_turn(
+            turn["turnId"],
+            turn["turnToken"],
+            {
+                "code": "AI_FAILED",
+                "retryable": True,
+                "partialText": None,
+                "components": components,
+                # 이미 보낸 card의 결과. 없으면 card의 resultId가 null로 저장된다
+                "results": results,
+                "trace": {},
+            },
+        )
+    except Exception:
+        logger.exception("턴 실패 보고 실패")
+
+
 async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> None:
     """응답 뒤에 실행한다. card → token 조각들 → 완료 보고 → done.
 
@@ -212,22 +234,7 @@ async def _run_turn(key: str, turn: dict[str, Any], turn_input: TurnInput) -> No
         # 사용자 문장 원문은 로그에 남기지 않는다(common.md 6절)
         logger.exception("턴 실행 실패")
         # 실패 보고가 실패해도 error 이벤트는 보낸다. 안 보내면 화면이 끝을 영영 못 받는다
-        try:
-            await spring.fail_turn(
-                turn["turnId"],
-                turn["turnToken"],
-                {
-                    "code": "AI_FAILED",
-                    "retryable": True,
-                    "partialText": None,
-                    "components": components,
-                    # 이미 보낸 card의 결과. 없으면 card의 resultId가 null로 저장된다
-                    "results": results,
-                    "trace": {},
-                },
-            )
-        except Exception:
-            logger.exception("턴 실패 보고 실패")
+        await _report_failure(turn, components, results)
         # TODO: 결과 저장을 붙이면 partial을 실패 보고 결과로 정한다(인터페이스 명세 4.3)
         await publish_event(
             key,
@@ -273,13 +280,24 @@ async def create_turn(
     )
     turn_id = turn["turnId"]
     key = TURN_EVENTS_KEY.format(turn_id=turn_id)
+    response = CreateTurnResponse(turn_id=turn_id, events_url=f"/ai/v1/turns/{turn_id}/events")
+
+    # 같은 clientMessageId의 재전송이면 AI를 다시 실행하지 않는다(NFR-029). Spring은 재전송을
+    # 질문 횟수에 세지 않으므로, 실행하면 한도 없이 LLM을 부를 수 있다
+    # replayed가 없으면(backend#65 배포 전) 새 턴으로 본다
+    if turn.get("replayed", False):
+        return response
 
     first_status = {"phase": "STARTED", "message": "답변을 준비하고 있어요"}
-    await start_events(key, owner_of(turn["subject"]), first_status)
+    try:
+        await start_events(key, owner_of(turn["subject"]), first_status)
+    except Exception:
+        # 턴을 끝내지 않으면 실행 중으로 남아, 같은 대화의 새 질문이 한동안 409로 막힌다
+        await _report_failure(turn, [], [])
+        raise
     # TODO: 120초 강제 종료·재시작 실패 처리는 Task Manager(ai#20)에서 한다
     background_tasks.add_task(_run_turn, key, turn, body.input)
-
-    return CreateTurnResponse(turn_id=turn_id, events_url=f"/ai/v1/turns/{turn_id}/events")
+    return response
 
 
 async def require_turn_access(turn_id: str, request: Request) -> str:

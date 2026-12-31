@@ -4,6 +4,7 @@ Spring이 발급한 세션 JWT를 JWKS 공개키로 검증한다(API 명세 v2.1
 기준: backend SessionTokenService (typ·iss·aud·exp, 기기 세션 sid).
 """
 
+import re
 from typing import Any
 
 import jwt
@@ -24,6 +25,8 @@ SESSION_KEY_PREFIX = "auth:session:"  # backend ValkeyDeviceSessionStore.KEY_PRE
 # 시작한 쪽이 사용자를 넘기지 않은 실행. 로그인한 회원이면 볼 수 있다
 # TODO: 등기부 분석(contract/document/service.py)이 owner_id를 넘기면 지운다 (화영)
 ANY_MEMBER = "ANY_MEMBER"
+# 헤더로 넘길 수 있는 쿠키 값(공백·제어 문자 없는 ASCII). JWT와 비회원 ID는 항상 여기에 맞는다
+HEADER_SAFE = re.compile(r"[!-~]*")
 
 
 class LoginRequiredError(JipgeError):
@@ -44,6 +47,14 @@ class SessionExpiredError(JipgeError):
     status_code = status.HTTP_401_UNAUTHORIZED
     code = "SESSION_EXPIRED"
     message = "로그인 후 이용할 수 있습니다."
+
+
+class GuestExpiredError(JipgeError):
+    """비회원 ID로 쓸 수 없는 쿠키다. Spring이 형식이 틀린 ID에 주는 오류와 같다(GuestErrorCode)."""
+
+    status_code = status.HTTP_410_GONE
+    code = "GUEST_EXPIRED"
+    message = "대화 기간이 끝났어요. 새 대화를 시작해주세요."
 
 
 class ForbiddenResourceError(JipgeError):
@@ -85,12 +96,21 @@ async def subject_from_request(request: Request) -> dict[str, str]:
 
 
 def user_cookies(request: Request) -> tuple[str | None, str | None]:
-    """(세션 JWT, 비회원 ID). Spring에 그대로 넘기는 값이다. 로그에 남기지 않는다."""
+    """(세션 JWT, 비회원 ID). Spring에 그대로 넘기는 값이다. 로그에 남기지 않는다.
+
+    헤더에 넣을 수 없는 글자가 있으면 여기서 막는다. 넘기면 httpx가 오류를 내 500이 된다.
+    자세한 형식과 만료는 Spring이 확인한다. 세션 쿠키가 있으면 비회원 쿠키는 쓰지 않는다.
+    """
     settings = spring.get_spring_settings()
-    return (
-        request.cookies.get(settings.session_cookie_name),
-        request.cookies.get(settings.guest_cookie_name),
-    )
+    token = request.cookies.get(settings.session_cookie_name)
+    guest_id = request.cookies.get(settings.guest_cookie_name)
+    if token:
+        if not HEADER_SAFE.fullmatch(token):
+            raise SessionExpiredError()
+        return token, None
+    if guest_id and not HEADER_SAFE.fullmatch(guest_id):
+        raise GuestExpiredError()
+    return token, guest_id
 
 
 def client_ip(request: Request) -> str | None:
@@ -105,12 +125,17 @@ async def require_event_owner(request: Request, key: str, not_found: str) -> Non
     """이벤트를 만든 본인인지 확인한다. 로그인 안 함 401, 없음 404, 남의 것 403.
 
     저장된 사용자가 없으면 막는다. 누구 것인지 모르는 이벤트를 보여 주지 않는다.
+    Valkey에 접속하지 못하면 503이다.
     """
     subject = await subject_from_request(request)
     valkey = get_valkey()
-    if not await valkey.exists(key):
+    try:
+        exists = await valkey.exists(key)
+        owner = await valkey.get(OWNER_KEY.format(key=key))
+    except RedisError as exc:
+        raise UpstreamUnavailableError() from exc
+    if not exists:
         raise NotFoundError(not_found)
-    owner = await valkey.get(OWNER_KEY.format(key=key))
     # ANY_MEMBER는 등기부 실행이다. 비회원에게는 보여 주지 않는다
     if owner == ANY_MEMBER and subject["type"] == "MEMBER":
         return
