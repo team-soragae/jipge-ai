@@ -58,7 +58,7 @@ def test_read_rejects_count_mismatch(tmp_path: Path) -> None:
 
 
 def test_cached_rows_numbers_chunks_per_notice() -> None:
-    seoul, molit = NOTICES
+    seoul, molit = NOTICES[0], NOTICES[1]
     plan = [
         (seoul, [NoticeChunk(seoul.notice_id, "a", 1, None, "x")] * 2),
         (molit, [NoticeChunk(molit.notice_id, "b", 23, None, "y")]),
