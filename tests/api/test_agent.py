@@ -16,6 +16,9 @@ from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPat
 from app.agent.what_if import ASK_SUPPOSED_TEXT
 from app.api import agent
 from app.api.agent import (
+    RISK_INPUT_TEXT,
+    RISK_LOGIN_TEXT,
+    RISK_REPORT_GUIDE,
     UNSUPPORTED_TEXT,
     MessageInput,
     OnboardingInput,
@@ -58,7 +61,7 @@ async def run_message(turn: dict[str, Any], text: str) -> None:
     await _run_turn("key", turn, MessageInput(type="message", text=text))
 
 
-def llm_returning(task: TaskName) -> IntentLLM:
+def llm_returning(task: TaskName | None) -> IntentLLM:
     """항상 같은 Task를 고르는 가짜 LLM을 만든다."""
 
     async def llm(text: str) -> Intent:
@@ -142,7 +145,7 @@ POLICY_CARD = "PolicyResultCard"
         # LLM 결과를 쓴다. 키워드로는 지역추천이 나오는 문장이라 구분된다
         ("동네 추천해줘", llm_returning(TaskName.JUDGE_ELIGIBILITY), POLICY_CARD),
         # TASK_HANDLERS에 없는 Task는 오류가 아니라 안내 문장으로 끝난다
-        ("동네 추천해줘", llm_returning(TaskName.ASK_RISK_REPORT), None),
+        ("동네 추천해줘", llm_returning(None), None),
         # LLM이 실패하면 키워드로 고른다
         ("동네 추천해줘", broken_llm, REGION_CARD),
     ],
@@ -1128,3 +1131,62 @@ async def test_what_if_without_value_asks_what_changes(run_turn_calls, monkeypat
     assert run_turn_calls["answer"] == [ASK_SUPPOSED_TEXT]
     assert run_turn_calls["results"] == [[]]
     assert run_turn_calls["state"] == [SAVED_STATE]
+
+
+# ---------------------------------------------------------------------------
+# 위험분석 시작: 회원에게 입력 카드만 보낸다 (Refs #26, REQ-042)
+# ---------------------------------------------------------------------------
+MEMBER_TURN = {**TURN, "state": SAVED_STATE, "subject": {"type": "MEMBER", "id": "1"}}
+
+
+def sent_cards(calls: dict[str, list[Any]]) -> list[dict[str, Any]]:
+    return [data for event, data in calls["events"] if event == "card"]
+
+
+@pytest.mark.anyio
+async def test_member_gets_risk_input_card(run_turn_calls, monkeypatch) -> None:
+    """입력 카드에는 결과 ID가 없어야 한다. 있으면 Spring이 완료 보고를 거절한다."""
+    reports = []
+
+    async def fake_complete(turn_id: str, turn_token: str, report: dict[str, Any]) -> dict:
+        reports.append(report)
+        return {"assistantMessageId": "m_1", "stateVersion": 3}
+
+    monkeypatch.setattr(spring, "complete_turn", fake_complete)
+    monkeypatch.setattr(
+        agent, "get_intent_llm", lambda: llm_returning(TaskName.START_RISK_ANALYSIS)
+    )
+
+    await run_message(MEMBER_TURN, "이 집 등기부 위험한지 봐 줘")
+
+    [card] = sent_cards(run_turn_calls)
+    [report] = reports
+    assert (card["type"], card["resultId"]) == ("RiskReviewCard", None)
+    assert card["props"] == {"documentId": None, "status": None, "expiresAt": None}
+    assert report["components"] == [card]
+    assert report["results"] == []
+    assert report["state"] == SAVED_STATE
+    assert report["trace"]["tools"] == []
+    assert report["assistantMessage"] == RISK_INPUT_TEXT
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+async def test_guest_gets_login_guide_without_card(run_turn_calls, monkeypatch) -> None:
+    monkeypatch.setattr(
+        agent, "get_intent_llm", lambda: llm_returning(TaskName.START_RISK_ANALYSIS)
+    )
+    turn = {**MEMBER_TURN, "subject": {"type": "GUEST", "id": "g_1"}}
+
+    await run_message(turn, "이 집 등기부 위험한지 봐 줘")
+
+    assert run_turn_calls["answer"] == [RISK_LOGIN_TEXT]
+    assert sent_cards(run_turn_calls) == []
+
+
+@pytest.mark.anyio
+async def test_report_question_is_not_answered_yet(run_turn_calls, monkeypatch) -> None:
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(TaskName.ASK_RISK_REPORT))
+    await run_message(MEMBER_TURN, "확인 필요가 왜 나왔어?")
+    assert run_turn_calls["answer"] == [RISK_REPORT_GUIDE]
+    assert sent_cards(run_turn_calls) == []
