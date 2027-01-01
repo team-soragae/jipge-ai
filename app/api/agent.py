@@ -26,10 +26,12 @@ from app.agent.conditions import (
     update_state,
 )
 from app.agent.follow_up import (
+    SAME_NOTICES_TEXT,
     ask_if_change,
     continue_region,
     explain_unused_rent,
     follows_region_card,
+    repeats_notice_card,
 )
 from app.agent.intent import TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm, require_intent_key_in_prod
@@ -122,6 +124,10 @@ UNSUPPORTED_TEXT = (
     "지금은 지역 추천, 지원정책 자격 확인, 공고 찾기를 도와드릴 수 있어요. "
     "등기부 위험분석은 위험분석 탭에서 등기부를 올리면 할 수 있어요."
 )
+# 공고 내용 질문(SEARCH_NOTICE_TEXT)은 아직 연결하지 않았다. 연결하면 지운다
+NOTICE_TEXT_GUIDE = (
+    "공고에 적힌 내용은 아직 답해 드리지 못해요. 공고 카드에서 제목을 누르면 원문을 볼 수 있어요."
+)
 
 
 def _card_event(card: dict[str, Any]) -> dict[str, Any]:
@@ -175,7 +181,9 @@ async def _answer_message(
     # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
     state = update_state(saved_state, text, intent)
     handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
-    if handler is None:
+    if intent.task == TaskName.SEARCH_NOTICE_TEXT:
+        answer = NOTICE_TEXT_GUIDE
+    elif handler is None:
         answer = UNSUPPORTED_TEXT
     else:
         tool_name, build_card = handler
@@ -206,6 +214,8 @@ async def _answer_message(
                 }
             )
             answer = describe_result(tool_name, run.result, run.saved_input)
+            if repeats_notice_card(turn.get("recentMessages"), component):
+                answer = SAME_NOTICES_TEXT
             pending = None
         elif run:
             trace.finish_tool(run, None)

@@ -11,9 +11,11 @@ from fastapi.testclient import TestClient
 from httpx import Response
 
 from app.agent import tool_runner
+from app.agent.follow_up import SAME_NOTICES_TEXT
 from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.api import agent
 from app.api.agent import (
+    NOTICE_TEXT_GUIDE,
     UNSUPPORTED_TEXT,
     MessageInput,
     OnboardingInput,
@@ -985,4 +987,56 @@ async def test_find_notices_uses_only_district_in_message(
     assert (saved["tool"], saved["resultId"]) == ("search_notices", card["resultId"])
     assert card["type"] == "NoticeListCard"
     assert run_turn_calls["answer"] == ["공고를 찾지 못했어요."]
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+async def test_same_notices_are_not_called_new(run_turn_calls, monkeypatch) -> None:
+    """ "비슷한 공고 더 찾아 줘"에 같은 공고가 나오면 새로 찾은 것처럼 말하지 않는다."""
+    notice = {
+        "notice_id": "notice_1",
+        "policy_id": None,
+        "title": "행복주택 모집공고",
+        "district": None,
+        "sigungu_code": None,
+        "apply_start": "2027-01-11",
+        "apply_end": "2027-01-13",
+        "apply_status": "UPCOMING",
+        "is_previous": False,
+        "expected_next_month": None,
+        "url": "https://example.com/notice/1",
+    }
+
+    async def fake_run_tool(*args: Any) -> tool_runner.ToolRun:
+        result = {
+            "status": "OK",
+            "data": {"notices": [notice]},
+            "basis": {"evaluation_date": "2027-01-01"},
+            "missing_fields": [],
+        }
+        return tool_runner.ToolRun(result, {"district_codes": []}, called=True)
+
+    monkeypatch.setattr(agent, "run_tool", fake_run_tool)
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(TaskName.FIND_NOTICES))
+
+    await run_message(TURN, "공고 찾아줘")
+    [card] = [data for event, data in run_turn_calls["events"] if event == "card"]
+    summary = {key: card[key] for key in ("type", "resultId", "fallbackText")}
+    messages = [{"role": "ASSISTANT", "components": [summary]}]
+    await run_message({**TURN, "recentMessages": messages}, "비슷한 공고 더 찾아 줘")
+
+    first, second = run_turn_calls["answer"]
+    assert first.startswith("서울 전체에서 공고를 찾았어요")
+    assert second == SAME_NOTICES_TEXT
+
+
+@pytest.mark.anyio
+async def test_notice_text_question_gets_own_guide(run_turn_calls, monkeypatch) -> None:
+    """공고 내용은 아직 답하지 못한다. 등기부 이야기 대신 원문을 보는 방법을 알려 준다."""
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(TaskName.SEARCH_NOTICE_TEXT))
+
+    await run_message(TURN, "이 공고 신청 자격 알려 줘")
+
+    assert run_turn_calls["answer"] == [NOTICE_TEXT_GUIDE]
+    assert [event for event, _ in run_turn_calls["events"] if event == "card"] == []
     assert run_turn_calls["events"][-1][0] == "done"
