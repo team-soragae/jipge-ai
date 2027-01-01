@@ -14,11 +14,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.agent.intent import Intent, Scope, collect_slots
-from app.agent.llm_log import LLMLog
 from app.agent.prompts import INTENT_PROMPT, INTENT_PROMPT_VERSION
 from app.agent.tool_runner import ToolRun
 from app.core.config import get_settings
 from app.core.exceptions import JipgeError
+from app.core.llm_log import LLMLog
 
 logger = logging.getLogger(__name__)
 

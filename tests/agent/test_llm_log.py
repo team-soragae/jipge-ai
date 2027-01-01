@@ -11,7 +11,7 @@ from langchain_core.runnables import RunnableLambda
 
 from app.agent.intent import Intent, TaskName, extract_intent
 from app.agent.intent_llm import INTENT_MODEL, make_intent_llm
-from app.agent.llm_log import classify_error, start_llm_log
+from app.core.llm_log import classify_error, start_llm_log
 
 TEXT = "강남역 근처 동네 추천해줘"
 FOUND = Intent(task=TaskName.RECOMMEND_REGIONS, slots=[])

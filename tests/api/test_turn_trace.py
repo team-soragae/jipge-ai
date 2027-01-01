@@ -10,12 +10,12 @@ from app.agent import tool_runner
 from app.agent import trace as trace_module
 from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.agent.llm_limit import LLMCallLimitError
-from app.agent.llm_log import LLMLog
 from app.agent.tool_runner import ToolRun
 from app.agent.trace import TurnTrace
 from app.api import agent
 from app.api.agent import MessageInput, OnboardingInput, _run_turn
 from app.core.exceptions import JipgeError
+from app.core.llm_log import LLMLog
 from app.schemas.tool_result import ToolResult
 from app.tools.mock_results import load_mock_result
 from app.tools.registry import get_tool
