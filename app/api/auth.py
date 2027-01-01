@@ -22,9 +22,6 @@ TOKEN_TYPE = "session+jwt"
 ALGORITHMS = ["RS256"]  # 헤더의 alg를 믿지 않고 서버가 정한다
 REQUIRED_CLAIMS = ["exp", "iat", "sub", "sid", "jti"]  # API 명세 v2.1 28행
 SESSION_KEY_PREFIX = "auth:session:"  # backend ValkeyDeviceSessionStore.KEY_PREFIX
-# 시작한 쪽이 사용자를 넘기지 않은 실행. 로그인한 회원이면 볼 수 있다
-# TODO: 등기부 분석(contract/document/service.py)이 owner_id를 넘기면 지운다 (화영)
-ANY_MEMBER = "ANY_MEMBER"
 # 헤더로 넘길 수 있는 쿠키 값(공백·제어 문자 없는 ASCII). JWT와 비회원 ID는 항상 여기에 맞는다
 HEADER_SAFE = re.compile(r"[!-~]*")
 
@@ -136,9 +133,6 @@ async def require_event_owner(request: Request, key: str, not_found: str) -> Non
         raise UpstreamUnavailableError() from exc
     if not exists:
         raise NotFoundError(not_found)
-    # ANY_MEMBER는 등기부 실행이다. 비회원에게는 보여 주지 않는다
-    if owner == ANY_MEMBER and subject["type"] == "MEMBER":
-        return
     if owner != owner_of(subject):
         raise ForbiddenResourceError()
 

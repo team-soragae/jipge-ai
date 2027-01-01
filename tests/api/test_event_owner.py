@@ -177,21 +177,6 @@ def test_missing_events_return_404(client, valkey, path) -> None:
 
 
 @pytest.mark.anyio
-async def test_run_without_owner_needs_login(client, valkey) -> None:
-    """등기부 분석은 아직 사용자를 넘기지 않는다. 로그인한 회원이면 볼 수 있다."""
-    run_id, key = await runs.start_run("등기부를 읽고 있어요")
-    await streams.publish_event(key, "done", {})
-    path = f"/ai/v1/runs/{run_id}/events"
-
-    login(client, "member-2")
-    assert client.get(path).status_code == 200
-    login(client, None)
-    assert client.get(path).status_code == 401
-    login(client, None, guest_id="g_1")  # 위험분석은 회원 전용이다
-    assert client.get(path).status_code == 403
-
-
-@pytest.mark.anyio
 async def test_events_are_not_created_when_owner_is_not_saved(valkey, monkeypatch) -> None:
     async def broken_set(*args: Any, **kwargs: Any) -> None:
         raise ConnectionError("down")

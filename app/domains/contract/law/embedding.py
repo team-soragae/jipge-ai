@@ -47,7 +47,7 @@ async def _embed(
     """실제 임베딩 요청"""
     key = get_contract_settings().google_api_key
     if key is None or not key.get_secret_value():
-        raise EmbeddingError("GOOGLE_API_KEY가 없습니다. .env를 확인하세요.")
+        raise EmbeddingError("CONTRACT_GOOGLE_API_KEY가 없습니다. .env를 확인하세요.")
     body = {
         "requests": [
             {

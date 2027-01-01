@@ -1,16 +1,21 @@
 """턴 trace가 보고에 들어가는지, 민감한 값이 없는지 확인한다 (Refs #33). LLM·Spring은 가짜다."""
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from app.agent import tool_runner
+from app.agent import trace as trace_module
 from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.agent.llm_limit import LLMCallLimitError
+from app.agent.llm_log import LLMLog
+from app.agent.tool_runner import ToolRun
 from app.agent.trace import TurnTrace
 from app.api import agent
 from app.api.agent import MessageInput, OnboardingInput, _run_turn
+from app.core.exceptions import JipgeError
 from app.schemas.tool_result import ToolResult
 from app.tools.mock_results import load_mock_result
 from app.tools.registry import get_tool
@@ -113,8 +118,9 @@ async def test_trace_describes_turn_without_private_values(reports, monkeypatch)
         "work.address",
     ]
     assert trace["maskedPathsChanged"] == ["work.address"]
-    assert (trace["tool"]["name"], trace["tool"]["called"]) == ("housing_recommend_regions", True)
-    assert trace["tool"]["resultId"] == report["components"][0]["resultId"]
+    [tool] = trace["tools"]
+    assert (tool["name"], tool["called"]) == ("housing_recommend_regions", True)
+    assert tool["resultId"] == report["components"][0]["resultId"]
     assert trace["failedStage"] is None
     saved = json.dumps(trace, ensure_ascii=False)
     assert [word for word in PRIVATE if word in saved] == []
@@ -139,9 +145,10 @@ async def test_trace_records_missing_conditions(reports, monkeypatch) -> None:
 
     await run(state={})
 
-    tool = reports["complete"][0]["trace"]["tool"]
+    [tool] = reports["complete"][0]["trace"]["tools"]
     assert (tool["called"], tool["status"], tool["resultId"]) == (False, "NEED_MORE_INFO", None)
     assert "conditions.work.address" in tool["missing"]
+    assert tool["latencyMs"] is None  # 부르지 않았으니 걸린 시간도 없다
 
 
 @pytest.mark.anyio
@@ -158,7 +165,7 @@ async def test_failed_turn_keeps_trace_without_message(reports, monkeypatch) -> 
 
     trace = reports["fail"][0]["trace"]
     assert (trace["failedStage"], trace["errorType"]) == ("TOOL", "RuntimeError")
-    assert trace["tool"]["name"] == "housing_recommend_regions"
+    assert [tool["name"] for tool in trace["tools"]] == ["housing_recommend_regions"]
     assert trace["conditionsAfter"] is None  # 실패한 턴은 조건을 저장하지 않는다
     assert "비밀역" not in json.dumps(trace, ensure_ascii=False)
 
@@ -197,7 +204,7 @@ async def test_start_card_has_no_llm(reports) -> None:
     await run(OnboardingInput.model_validate(card), state={})
 
     trace = reports["complete"][0]["trace"]
-    assert (trace["llm"], trace["tool"], trace["llmCalls"]) == (None, None, [])
+    assert (trace["llm"], trace["tools"], trace["llmCalls"]) == (None, [], [])
     assert trace["conditionsAfter"] == {"budget.depositMaxKrw": 5_000_000}
 
 
@@ -215,3 +222,46 @@ async def test_broken_trace_does_not_break_answer(reports, monkeypatch) -> None:
 
     assert reports["fail"] == []
     assert reports["complete"][0]["trace"] == {"v": 1, "traceError": "KeyError"}
+
+
+@pytest.mark.parametrize("end", ["finished", "rejected", "stopped"])
+def test_tool_latency_is_recorded(monkeypatch: pytest.MonkeyPatch, end: str) -> None:
+    """Tool이 끝나든, 조건을 거절하든, 도중에 멈추든 걸린 시간이 남는다."""
+    now = 10.0
+    monkeypatch.setattr(trace_module, "time", SimpleNamespace(monotonic=lambda: now))
+    trace = TurnTrace(state={}, llm_log=LLMLog())
+
+    trace.start_tool("housing_recommend_regions")
+    now = 12.5
+    if end == "finished":
+        run = ToolRun(result={"status": "OK", "missing_fields": []}, called=True, saved_input={})
+        trace.finish_tool(run, "r_1")
+    elif end == "rejected":
+        trace.fail_tool(JipgeError())
+    if end != "stopped":
+        now = 20.0  # 끝난 뒤 답변을 보낸 시간은 더하지 않는다
+    built = trace.build(error=TimeoutError() if end == "stopped" else None)
+
+    assert [tool["latencyMs"] for tool in built["tools"]] == [2500]
+
+
+def test_tools_are_recorded_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tool을 차례로 부르면 순서대로 남고, 걸린 시간이 섞이지 않는다."""
+    now = 10.0
+    monkeypatch.setattr(trace_module, "time", SimpleNamespace(monotonic=lambda: now))
+    trace = TurnTrace(state={}, llm_log=LLMLog())
+    run = ToolRun(result={"status": "OK", "missing_fields": []}, called=True, saved_input={})
+
+    trace.start_tool("housing_recommend_regions")
+    now = 11.0
+    trace.finish_tool(run, "r_1")
+    now = 15.0  # 두 Tool 사이의 시간은 어느 쪽에도 더하지 않는다
+    trace.start_tool("policy_judge_eligibility")
+    now = 15.5
+    built = trace.build(error=TimeoutError())
+
+    tools = [(tool["name"], tool["status"], tool["latencyMs"]) for tool in built["tools"]]
+    assert tools == [
+        ("housing_recommend_regions", "OK", 1000),
+        ("policy_judge_eligibility", "STARTED", 500),
+    ]

@@ -1,7 +1,7 @@
 """법령 검색용 임베딩 모델을 같은 질문으로 비교한다 (Recall@5). (담당: 화영)
 
 실행: uv run python -m evals.contract.run_law_search
-키는 .env의 OPENAI_API_KEY, GOOGLE_API_KEY를 쓴다. 키가 없는 모델은 건너뛴다.
+키는 .env의 OPENAI_API_KEY, CONTRACT_GOOGLE_API_KEY를 쓴다. 키가 없는 모델은 건너뛴다.
 """
 
 import argparse
@@ -58,7 +58,7 @@ def gemini_embed(model):
         task = "RETRIEVAL_QUERY" if is_query else "RETRIEVAL_DOCUMENT"
         res, sec = post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents",
-            {"x-goog-api-key": os.environ["GOOGLE_API_KEY"]},
+            {"x-goog-api-key": os.environ["CONTRACT_GOOGLE_API_KEY"]},
             {
                 "requests": [
                     {
@@ -79,7 +79,7 @@ def gemini_embed(model):
 MODELS = {
     "text-embedding-3-small": ("OPENAI_API_KEY", openai_embed("text-embedding-3-small")),
     "text-embedding-3-large": ("OPENAI_API_KEY", openai_embed("text-embedding-3-large")),
-    "gemini-embedding-001": ("GOOGLE_API_KEY", gemini_embed("gemini-embedding-001")),
+    "gemini-embedding-001": ("CONTRACT_GOOGLE_API_KEY", gemini_embed("gemini-embedding-001")),
 }
 
 
@@ -150,7 +150,7 @@ def main():
     if args.env.exists():
         for line in args.env.read_text(encoding="utf-8-sig").splitlines():
             key, sep, value = line.strip().partition("=")
-            if sep and key in ("OPENAI_API_KEY", "GOOGLE_API_KEY"):
+            if sep and key in ("OPENAI_API_KEY", "CONTRACT_GOOGLE_API_KEY"):
                 value = value.split(" #")[0].strip().strip("\"'")
                 if value:
                     os.environ[key] = value

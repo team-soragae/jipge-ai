@@ -27,7 +27,7 @@ def _unit(axis: int) -> list[float]:
 
 
 def _use_key(monkeypatch, key: str | None) -> None:
-    settings = ContractSettings(_env_file=None, GOOGLE_API_KEY=SecretStr(key) if key else None)
+    settings = ContractSettings(_env_file=None, google_api_key=SecretStr(key) if key else None)
     monkeypatch.setattr(embedding, "get_contract_settings", lambda: settings)
 
 
@@ -35,12 +35,13 @@ def _client(handler) -> httpx.AsyncClient:
     return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
-def test_google_key_is_read_without_prefix(monkeypatch) -> None:
-    monkeypatch.setenv("GOOGLE_API_KEY", "shared-key")
+def test_google_key_uses_contract_name(monkeypatch) -> None:
+    monkeypatch.setenv("GOOGLE_API_KEY", "old-shared-key")
+    monkeypatch.setenv("CONTRACT_GOOGLE_API_KEY", "contract-key")
 
     settings = ContractSettings(_env_file=None)
 
-    assert settings.google_api_key.get_secret_value() == "shared-key"
+    assert settings.google_api_key.get_secret_value() == "contract-key"
 
 
 def test_rows_keep_source_and_fit_columns() -> None:
@@ -103,7 +104,7 @@ async def test_embed_query_needs_key(monkeypatch) -> None:
     _use_key(monkeypatch, None)
 
     async with _client(lambda _: httpx.Response(200)) as client:
-        with pytest.raises(embedding.EmbeddingError, match="GOOGLE_API_KEY"):
+        with pytest.raises(embedding.EmbeddingError, match="CONTRACT_GOOGLE_API_KEY"):
             await embedding.embed_query("질문", client=client)
 
 
