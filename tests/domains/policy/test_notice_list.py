@@ -235,7 +235,7 @@ async def test_non_seoul_code_is_rejected(fake_rows) -> None:
 # DB: 구 공고와 서울 전체 공고를 함께 읽는다
 # ---------------------------------------------------------------------------
 
-TEST_IDS = ["test_list_mapo", "test_list_gangnam", "test_list_city"]
+TEST_IDS = ["test_list_mapo", "test_list_gangnam", "test_list_city", "GUIDE_test_list"]
 
 
 @pytest.fixture
@@ -251,7 +251,7 @@ async def list_fixture():
 
     await wipe()
     async with get_sessionmaker()() as s, s.begin():
-        for notice_id, district in zip(TEST_IDS, ["마포구", "강남구", None], strict=True):
+        for notice_id, district in zip(TEST_IDS, ["마포구", "강남구", None, None], strict=True):
             s.add(
                 PolicyNotice(
                     notice_id=notice_id,
@@ -283,5 +283,6 @@ async def test_db_fetch_reads_district_and_citywide(list_fixture) -> None:
 
     got = {r.notice_id for r in rows} & set(TEST_IDS)
     assert got == {"test_list_mapo", "test_list_city"}
-    assert {r.notice_id for r in everything} >= set(TEST_IDS)
+    # 서울주거포털 안내(GUIDE_) 행은 공고 목록에 나오지 않는다 (ai #52)
+    assert {r.notice_id for r in everything} & set(TEST_IDS) == set(TEST_IDS[:3])
     assert all(r.collected_at is not None for r in rows)

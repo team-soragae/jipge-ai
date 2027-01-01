@@ -6,9 +6,11 @@
   지금까지 만난 제목을 단계별로 이어 조항(clause)으로 남긴다. 예: "2. 신청 자격․요건 > □ 자격 요건"
 - 조항은 페이지를 넘어 이어진다(다음 제목이 나올 때까지 같은 조항).
 - 너무 짧은 조각(제목 줄만 있는 경우 등)은 다음 조각에 붙인다.
-- 너무 긴 조각은 줄 단위로 max_chars 안쪽으로 자른다.
+- 너무 긴 조각은 줄 단위로 max_chars 안쪽으로 자른다. 표(`|`로 칸을 나눈 줄) 중간에서
+  잘리면 뒤 조각 맨 앞에 표 머리글 줄을 다시 붙인다. 숫자만 남은 행이 무슨 기준인지 알게 하려고.
+- 쪽 번호가 없는 문서(웹페이지 md, hwpx)는 page를 None으로 둔다.
 
-PDF를 읽는 일은 하지 않는다. 입력은 (페이지 번호, 텍스트) 목록이다.
+파일을 읽는 일은 하지 않는다. 입력은 (페이지 번호 또는 None, 텍스트) 목록이다.
 """
 
 import re
@@ -26,6 +28,8 @@ DEFAULT_MIN_CHARS = 80
 _PAGE_NUMBER = re.compile(r"^-?\s*\d{1,3}\s*-?$")
 # PDF 글꼴의 장식 기호(사용자 정의 영역 U+E000~U+F8FF). 예: FAQ 분류 제목 앞의 U+F000
 _PRIVATE_USE = re.compile("[\ue000-\uf8ff]")
+# 제어문자. 일부 PDF에서 NUL(0x00)이 나오는데 PostgreSQL 텍스트에 넣을 수 없다
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # 질문 첫 줄을 앞 청크에서 끌어오지 않는 경우: 앞 줄이 문장 끝으로 끝남
 _SENTENCE_END = re.compile(r"[.?!)다요]$")
 
@@ -55,7 +59,7 @@ class HeadingRule:
 
 @dataclass(frozen=True)
 class Chunk:
-    page: int
+    page: int | None
     clause: str | None
     content: str
 
@@ -71,7 +75,7 @@ def clean_lines(text: str, drop: Sequence[re.Pattern[str]] = ()) -> list[str]:
     """빈 줄, 쪽 번호 줄, 문서별로 버릴 줄을 뺀다."""
     out = []
     for raw in text.splitlines():
-        line = _PRIVATE_USE.sub("", raw).strip()
+        line = _CONTROL.sub("", _PRIVATE_USE.sub("", raw)).strip()
         if not line or _PAGE_NUMBER.match(line):
             continue
         if any(p.match(line) for p in drop):
@@ -86,20 +90,32 @@ def _clause(stack: dict[int, str]) -> str | None:
     return " > ".join(stack[k] for k in sorted(stack))[:CLAUSE_MAX].rstrip()
 
 
+def _is_table_row(line: str) -> bool:
+    return " | " in line
+
+
 def _split_long(lines: list[str], max_chars: int) -> list[str]:
     pieces: list[str] = []
     buf: list[str] = []
     size = 0
+    header: str | None = None  # 지금 지나는 표의 머리글 줄
+
+    def cut() -> None:
+        nonlocal buf, size
+        pieces.append("\n".join(buf))
+        buf, size = [], 0
+
     for line in lines:
+        header = (header or line) if _is_table_row(line) else None
         while len(line) > max_chars:  # 한 줄이 너무 길면 글자 수로 자른다
             if buf:
-                pieces.append("\n".join(buf))
-                buf, size = [], 0
+                cut()
             pieces.append(line[:max_chars])
             line = line[max_chars:]
         if buf and size + len(line) + 1 > max_chars:
-            pieces.append("\n".join(buf))
-            buf, size = [], 0
+            cut()
+            if header is not None and line != header:  # 표 중간에서 잘렸다
+                buf, size = [header], len(header) + 1
         buf.append(line)
         size += len(line) + 1
     if buf:
@@ -108,7 +124,7 @@ def _split_long(lines: list[str], max_chars: int) -> list[str]:
 
 
 def chunk_pages(
-    pages: Iterable[tuple[int, str]],
+    pages: Iterable[tuple[int | None, str]],
     headings: Sequence[HeadingRule],
     *,
     drop: Sequence[re.Pattern[str]] = (),
@@ -119,7 +135,7 @@ def chunk_pages(
     chunks: list[Chunk] = []
     st = _State()
 
-    def flush(page: int, *, force: bool) -> None:
+    def flush(page: int | None, *, force: bool) -> None:
         text = "\n".join(st.lines)
         if not text or (not force and len(text) < min_chars):
             return  # 짧으면 다음 조각에 붙인다

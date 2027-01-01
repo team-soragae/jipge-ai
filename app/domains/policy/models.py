@@ -55,6 +55,10 @@ def _check_in(column: str, values: type[StrEnum]) -> CheckConstraint:
     return CheckConstraint(f"{column} IN ({allowed})", name=column)
 
 
+# 서울주거포털 안내 페이지 행의 notice_id 접두사. 근거 검색에만 쓰고 공고 목록에서는 뺀다 (ai #52)
+GUIDE_NOTICE_PREFIX = "GUIDE_"
+
+
 class PolicyNotice(Base):
     """정책·공공임대 공고. (테이블 정의서 18)"""
 

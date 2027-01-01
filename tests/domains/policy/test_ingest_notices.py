@@ -1,4 +1,4 @@
-"""공고문 적재 배치 테스트. PDF·DB·임베딩 API 없이 설정과 순수 함수만 확인한다. (ai #53, REQ-035)"""
+"""공고문 적재 배치 테스트. PDF·DB·임베딩 API 없이 설정과 순수 함수를 확인한다. (ai #52·#53)"""
 
 from dataclasses import replace
 from datetime import date
@@ -10,19 +10,40 @@ from app.domains.policy.batch.ingest_notices import (
     NOTICES,
     NoticeChunk,
     apply_status,
-    find_pdf,
+    build_plan,
+    chunk_rows,
 )
+from app.domains.policy.batch.sources import GUIDE_PREFIX, SourceKind
 from app.domains.policy.models import NoticeProvider
 from app.domains.policy.schemas import ApplicationStatus, PolicyId
 
 SEOUL = NOTICES[0]
 
 
-def test_p0_notices_are_seoul_and_molit_youth_rent() -> None:
-    assert {n.policy_id for n in NOTICES} == {
+def test_judged_policies_have_notices() -> None:
+    """판정 규칙이 있는 정책의 공고가 목록에 있다(나머지 공고·안내는 policy_id 없음도 가능)."""
+    assert {n.policy_id for n in NOTICES} >= {
         PolicyId.SEOUL_YOUTH_MONTHLY_RENT,
         PolicyId.MOLIT_YOUTH_MONTHLY_RENT,
+        PolicyId.SH_YOUTH_PURCHASE_RENTAL,
     }
+
+
+def test_guides_have_no_apply_period_and_prefixed_id() -> None:
+    guides = [n for n in NOTICES if n.kind is SourceKind.GUIDE]
+    assert guides
+    for g in guides:
+        assert g.notice_id.startswith(GUIDE_PREFIX)
+        assert g.apply_start is None and g.apply_end is None
+        assert all(s.source_title.startswith("[포털 안내] ") for s in g.sources)
+
+
+def test_notices_have_apply_period() -> None:
+    """공고는 접수기간이 있어야 이용 가능한 공고를 고를 수 있다 (REQ-028)."""
+    for n in NOTICES:
+        if n.kind is SourceKind.NOTICE:
+            assert n.apply_start is not None and n.apply_end is not None, n.notice_id
+            assert n.notice_date <= n.apply_end
 
 
 @pytest.mark.parametrize("spec", NOTICES, ids=lambda s: s.notice_id)
@@ -34,8 +55,9 @@ def test_notice_spec_fits_table_columns(spec) -> None:
     assert spec.sources
     for src in spec.sources:
         assert len(src.source_title) <= 200
-        assert 1 <= src.first_page <= src.last_page
-        assert src.filename.endswith(".pdf")
+        if src.first_page is not None:
+            assert 1 <= src.first_page <= (src.last_page or src.first_page)
+        assert src.file.endswith((".pdf", ".md", ".hwpx"))
 
 
 @pytest.mark.parametrize(
@@ -61,16 +83,24 @@ def test_notice_chunk_embedding_text_has_source_and_clause() -> None:
     assert chunk.embedding_text == "모집 공고 | 2. 신청 자격\n본문"
 
 
-def test_find_pdf_searches_subfolders(tmp_path: Path) -> None:
-    target = tmp_path / "서울시" / "공고.pdf"
-    target.parent.mkdir()
-    target.write_bytes(b"%PDF-1.4")
-    assert find_pdf(tmp_path, "공고.pdf") == target
+def test_build_plan_skips_notice_without_file(tmp_path: Path) -> None:
+    (tmp_path / "youth_safe_housing.md").write_text("# 제목\n## 입주대상\n" + "가" * 100, "utf-8")
+    specs = tuple(
+        n for n in NOTICES if n.notice_id in ("GUIDE_YOUTH_SAFE_HOUSING", SEOUL.notice_id)
+    )
+    plan, missing = build_plan(specs, [tmp_path])
+    assert [s.notice_id for s, _ in plan] == ["GUIDE_YOUTH_SAFE_HOUSING"]
+    assert len(missing) == 1 and missing[0].startswith(SEOUL.notice_id)
+    chunk = plan[0][1][0]
+    assert chunk.page is None
+    assert chunk.source_title == "[포털 안내] 청년안심주택"
 
 
-def test_find_pdf_missing_file_raises(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError):
-        find_pdf(tmp_path, "없는파일.pdf")
+def test_chunk_rows_compare_content_for_skip() -> None:
+    a = [NoticeChunk("N1", "공고", 1, "1. 개요", "본문")]
+    b = [NoticeChunk("N1", "공고", 1, "1. 개요", "바뀐 본문")]
+    assert chunk_rows(a) == chunk_rows(list(a))
+    assert chunk_rows(a) != chunk_rows(b)
 
 
 # ---------------------------------------------------------------------------
