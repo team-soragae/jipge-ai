@@ -14,6 +14,7 @@ from sqlalchemy import delete, update
 from sqlalchemy.exc import OperationalError
 
 from app.core.exceptions import ExternalAPIError
+from app.core.llm_log import start_llm_log
 from app.db.session import dispose_engine, get_engine
 from app.domains.contract import tools
 from app.domains.contract.config import ContractSettings
@@ -92,6 +93,7 @@ def use_key(monkeypatch) -> None:
 
 @pytest.mark.anyio
 async def test_tool_returns_passages_with_source(monkeypatch) -> None:
+    log = start_llm_log()
     result = await _call_tool(monkeypatch, FakeConnection([ROW]))
 
     assert result.status == ToolResultStatus.OK
@@ -105,6 +107,11 @@ async def test_tool_returns_passages_with_source(monkeypatch) -> None:
     assert result.basis.evaluation_date == TODAY
     assert (result.rule_version, result.data_version) == (None, "law:2026-12-28")
     result.model_dump_json()  # 저장·전달할 수 있는 모양이다
+    # 검색 품질은 남고 조항 원문은 남지 않는다
+    [found] = log.searches
+    assert (found["domain"], found["count"], found["topScore"]) == ("contract", 1, 0.75)
+    assert found["sourceIds"] == [passage.chunk_id]
+    assert ROW.content not in str(log)
 
 
 @pytest.mark.parametrize("question", ["", "   ", "가" * (search.QUESTION_MAX_LENGTH + 1)])

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic import BaseModel
 
 from app.agent import tool_runner
 from app.agent import trace as trace_module
@@ -15,8 +16,9 @@ from app.agent.trace import TurnTrace
 from app.api import agent
 from app.api.agent import MessageInput, OnboardingInput, _run_turn
 from app.core.exceptions import JipgeError
-from app.core.llm_log import LLMLog
+from app.core.llm_log import LLMLog, record_search
 from app.schemas.tool_result import ToolResult
+from app.tools.base import Domain, make_tool
 from app.tools.mock_results import load_mock_result
 from app.tools.registry import get_tool
 
@@ -205,6 +207,7 @@ async def test_start_card_has_no_llm(reports) -> None:
 
     trace = reports["complete"][0]["trace"]
     assert (trace["llm"], trace["tools"], trace["llmCalls"]) == (None, [], [])
+    assert (trace["v"], trace["searches"]) == (2, [])
     assert trace["conditionsAfter"] == {"budget.depositMaxKrw": 5_000_000}
 
 
@@ -221,7 +224,7 @@ async def test_broken_trace_does_not_break_answer(reports, monkeypatch) -> None:
     await run()
 
     assert reports["fail"] == []
-    assert reports["complete"][0]["trace"] == {"v": 1, "traceError": "KeyError"}
+    assert reports["complete"][0]["trace"] == {"v": 2, "traceError": "KeyError"}
 
 
 @pytest.mark.parametrize("end", ["finished", "rejected", "stopped"])
@@ -265,3 +268,28 @@ def test_tools_are_recorded_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
         ("housing_recommend_regions", "OK", 1000),
         ("policy_judge_eligibility", "STARTED", 500),
     ]
+
+
+@pytest.mark.anyio
+async def test_search_inside_tool_reaches_trace(reports, monkeypatch) -> None:
+    """Tool 안에서 남긴 검색 기록이 턴 trace에 들어간다."""
+
+    class Input(BaseModel):
+        pass
+
+    async def search(req: Input) -> Input:
+        record_search(domain="policy", operation="search_notices", scores=[0.9], source_ids=["A"])
+        return req
+
+    tool = make_tool(search, name="policy_test", description="시험", domain=Domain.POLICY)
+
+    async def answer(*args: Any) -> tuple[str, dict[str, Any]]:
+        await tool.ainvoke({})
+        return "답변", STATE
+
+    monkeypatch.setattr(agent, "_answer_message", answer)
+
+    await run()
+
+    [found] = reports["complete"][0]["trace"]["searches"]
+    assert (found["count"], found["topScore"], found["sourceIds"]) == (1, 0.9, ["A"])

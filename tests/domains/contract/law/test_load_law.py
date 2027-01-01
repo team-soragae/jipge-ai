@@ -3,6 +3,7 @@
 `db` 표시 테스트는 실행 중인 PostgreSQL이 필요하다(uv run pytest -m db). 끝나면 되돌린다.
 """
 
+import asyncio
 import json
 
 import httpx
@@ -10,6 +11,7 @@ import pytest
 from pydantic import SecretStr
 from sqlalchemy import func, select
 
+from app.core.llm_log import start_llm_log
 from app.db.session import dispose_engine, get_engine
 from app.domains.contract.config import ContractSettings
 from app.domains.contract.law import embedding
@@ -102,10 +104,70 @@ async def test_embed_query_fails_without_leaking_question(monkeypatch, response)
 @pytest.mark.anyio
 async def test_embed_query_needs_key(monkeypatch) -> None:
     _use_key(monkeypatch, None)
+    log = start_llm_log()
 
     async with _client(lambda _: httpx.Response(200)) as client:
         with pytest.raises(embedding.EmbeddingError, match="CONTRACT_GOOGLE_API_KEY"):
             await embedding.embed_query("질문", client=client)
+
+    assert log.calls == []  # API를 부르지 않았다
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "extra, tokens",
+    [
+        ({"usageMetadata": {"promptTokenCount": 12}}, 12),
+        ({"usageMetadata": {}}, None),
+        ({}, None),  # 모르는 토큰 수는 0이 아니다
+    ],
+)
+async def test_embed_query_records_tokens(monkeypatch, extra, tokens) -> None:
+    _use_key(monkeypatch, "test-key")
+    log = start_llm_log()
+    response = httpx.Response(200, json={"embeddings": [{"values": _unit(0)}], **extra})
+
+    async with _client(lambda _: response) as client:
+        vector = await embedding.embed_query("비밀 질문", client=client)
+
+    assert vector == _unit(0)
+    [call] = log.calls
+    assert (call["domain"], call["kind"], call["attempt"]) == ("contract", "EMBEDDING", 1)
+    assert (call["status"], call["inputTokens"]) == ("OK", tokens)
+    assert call["inputChars"] == len("비밀 질문")
+    assert "비밀 질문" not in str(log)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "outcome, reason",
+    [
+        (httpx.Response(400, text="API_KEY_INVALID 비밀 질문"), "AUTH"),
+        (httpx.Response(429), "RATE_LIMITED"),
+        (httpx.Response(503), "UPSTREAM_5XX"),
+        (httpx.Response(200, json={}), "INVALID_OUTPUT"),
+        (httpx.Response(200, json={"embeddings": [{"values": [1.0]}]}), "INVALID_OUTPUT"),
+        (httpx.ReadTimeout("비밀 질문"), "TIMEOUT"),
+        (httpx.ConnectError("비밀 질문"), "UNKNOWN"),
+        (asyncio.CancelledError(), "CANCELLED"),
+    ],
+)
+async def test_embed_query_records_failure(monkeypatch, outcome, reason) -> None:
+    _use_key(monkeypatch, "test-key")
+    log = start_llm_log()
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    async with _client(handler) as client:
+        with pytest.raises((embedding.EmbeddingError, asyncio.CancelledError)):
+            await embedding.embed_query("비밀 질문", client=client)
+
+    [call] = log.calls
+    assert (call["status"], call["errorType"], call["inputTokens"]) == ("ERROR", reason, None)
+    assert "비밀 질문" not in str(log)
 
 
 @pytest.mark.db

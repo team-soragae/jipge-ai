@@ -22,7 +22,7 @@ from app.core.llm_log import LLMLog
 
 logger = logging.getLogger(__name__)
 
-TRACE_VERSION = 1  # 모양을 바꾸면 올린다
+TRACE_VERSION = 2  # 모양을 바꾸면 올린다
 PROMPT_HASH = hashlib.sha256(INTENT_PROMPT.encode()).hexdigest()[:8]
 # 값까지 남기는 조건. 여기 없는 조건은 값을 남기지 않는다
 VALUE_PATHS = {
@@ -108,7 +108,8 @@ class TurnTrace:
             "tools": self.tools,
             "failedStage": self.stage if error else None,
             "errorType": _error_name(error) if error else None,
-            "llmCalls": self.llm_log.calls,
+            "llmCalls": self.llm_log.calls,  # 임베딩도 들어 있다. kind로 구분한다
+            "searches": self.llm_log.searches,
         }
 
     def _describe_llm(self) -> dict[str, Any] | None:

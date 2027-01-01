@@ -76,6 +76,8 @@ def make_intent_llm(
             raise
         finally:
             record_call(
+                domain="agent",
+                kind="LLM",
                 operation="extract_intent",
                 model=INTENT_MODEL,
                 latency_ms=round((time.monotonic() - started) * 1000),
