@@ -7,4 +7,5 @@
 - deposit_ratio.py : 보증금 비율 판정 (ai #122)
 - report.py        : 보고서 조립 (ai #65)
 - report_card.py   : 결과 카드(RiskReportCard) 만들기 (ai #65)
+- report_query.py  : 저장된 보고서에서 질문과 관련된 부분 꺼내기 (ai #67)
 """

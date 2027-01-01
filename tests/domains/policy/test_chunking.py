@@ -93,3 +93,24 @@ def test_text_before_first_heading_has_no_clause() -> None:
     chunks = chunk_pages([(1, f"서울특별시 공고\n{BODY}\n1. 개요\n{BODY}")], [SECTION])
     assert chunks[0].clause is None
     assert chunks[1].clause == "1. 개요"
+
+
+def test_control_chars_are_removed() -> None:
+    """일부 PDF의 NUL 문자는 PostgreSQL 텍스트에 넣을 수 없어 지운다 (ai #52)."""
+    assert clean_lines("가\x00나\x07다") == ["가나다"]
+
+
+def test_table_header_is_repeated_when_table_is_split() -> None:
+    """표 중간에서 잘리면 뒤 청크 맨 앞에 표 머리글을 붙인다 (ai #52)."""
+    header = "순위 | 소득요건 | 자산요건"
+    rows = [f"{i}순위 | 월평균소득 {i}00% 이하 | " + "가" * 60 for i in range(1, 9)]
+    chunks = chunk_pages([(None, "\n".join([header, *rows]))], [], max_chars=300)
+    assert len(chunks) > 1
+    assert all(c.content.splitlines()[0] == header for c in chunks)
+    assert all(c.page is None for c in chunks)
+
+
+def test_table_header_not_added_after_table_ends() -> None:
+    lines = ["순위 | 기준", "1순위 | 100%", "표가 끝난 뒤 본문 " + "가" * 80, "나" * 90]
+    chunks = chunk_pages([(1, "\n".join(lines))], [], max_chars=120)
+    assert chunks[-1].content.splitlines()[0] != "순위 | 기준"

@@ -18,6 +18,12 @@ from app.domains.contract.law.search import (
     embed_question,
     find_passages,
 )
+from app.domains.contract.risk.report_query import (
+    ReportQueryRequest,
+    ReportQueryResult,
+    build_answer,
+    fetch_report,
+)
 from app.tools.base import Domain, make_tool
 
 logger = logging.getLogger(__name__)
@@ -42,8 +48,26 @@ async def contract_search_law(req: LawSearchRequest) -> LawSearchResult:
         raise LawSearchUnavailableError from None
 
 
+async def contract_get_report(req: ReportQueryRequest) -> ReportQueryResult:
+    """저장된 위험분석 보고서에서 질문과 관련된 부분을 꺼낸다."""
+    async with httpx.AsyncClient() as client:
+        output = await fetch_report(client, req.source_result_id, req.auth_context.member_id)
+    return build_answer(output, req)
+
+
 # Agent가 사용할 Tool 목록
 TOOLS: list[BaseTool] = [
+    make_tool(
+        contract_get_report,
+        name="contract_get_report",
+        description=(
+            "사용자가 고른 위험분석 보고서에서 질문과 관련된 부분만 가져옵니다. "
+            "전체 등급과 요약은 항상 돌려줍니다. 섹션을 고르면 그 항목만, "
+            "비우면 문제가 된 항목과 등기부로 확인할 수 없는 항목을 돌려줍니다. "
+            "분석을 새로 하거나 계약 여부를 판단하지 않습니다."
+        ),
+        domain=Domain.CONTRACT,
+    ),
     make_tool(
         contract_search_law,
         name="contract_search_law",
