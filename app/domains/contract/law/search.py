@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from app.core.exceptions import ExternalAPIError
+from app.core.llm_log import record_search
 from app.domains.contract.law.embedding import EmbeddingError, embed_query
 from app.domains.contract.models import EMBEDDING_MODEL, ContractLawChunk
 from app.schemas.tool_result import ResultBasis, SourceRef, ToolResult, ToolResultStatus
@@ -146,6 +147,13 @@ async def find_passages(
         )
         for row in rows
     ]
+    # 검색 품질을 턴 trace에 남긴다(ai #69). 조항 원문은 넘기지 않는다
+    record_search(
+        domain="contract",
+        operation="search_law",
+        scores=[p.score for p in passages],
+        source_ids=[p.chunk_id for p in passages],
+    )
     return LawSearchResult(
         # 검색 작업의 성공 여부
         status=ToolResultStatus.OK,

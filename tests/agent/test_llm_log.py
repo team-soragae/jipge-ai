@@ -1,6 +1,7 @@
 """LLM 호출 기록 테스트 (Refs #33, #69). 실제 API는 부르지 않는다."""
 
 import asyncio
+from contextvars import Context
 
 import httpx
 import pytest
@@ -11,7 +12,7 @@ from langchain_core.runnables import RunnableLambda
 
 from app.agent.intent import Intent, TaskName, extract_intent
 from app.agent.intent_llm import INTENT_MODEL, make_intent_llm
-from app.agent.llm_log import classify_error, start_llm_log
+from app.core.llm_log import classify_error, record_call, record_search, start_llm_log
 
 TEXT = "강남역 근처 동네 추천해줘"
 FOUND = Intent(task=TaskName.RECOMMEND_REGIONS, slots=[])
@@ -64,7 +65,9 @@ async def test_call_records_tokens() -> None:
     [call] = log.calls
     assert (call["inputTokens"], call["outputTokens"], call["reasoningTokens"]) == (792, 85, 10)
     assert (call["model"], call["status"], call["errorType"]) == (INTENT_MODEL, "OK", None)
+    assert (call["domain"], call["kind"], call["attempt"]) == ("agent", "LLM", 1)
     assert call["cachedInputTokens"] is None  # 모르는 값은 0이 아니다
+    assert call["inputChars"] is None  # 토큰 수가 있어 글자 수는 남기지 않는다
     assert log.fallback_reason is None
 
 
@@ -122,3 +125,66 @@ async def test_concurrent_turns_do_not_mix() -> None:
         return len(log.calls)
 
     assert await asyncio.gather(turn(1), turn(3)) == [1, 3]
+
+
+def test_embedding_call_keeps_unknown_values_null() -> None:
+    """임베딩은 입력 토큰만 있다. 모르는 시도 횟수와 토큰 수는 null이다."""
+    log = start_llm_log()
+
+    for tokens in (12, None):
+        record_call(
+            domain="policy",
+            kind="EMBEDDING",
+            operation="embed_question",
+            model="embedding-model",
+            latency_ms=5,
+            usage={"input_tokens": tokens},
+            error_type=None,
+            attempt=None,
+        )
+
+    known, unknown = log.calls
+    assert (known["domain"], known["kind"], known["attempt"]) == ("policy", "EMBEDDING", None)
+    assert (known["inputTokens"], known["outputTokens"]) == (12, None)
+    assert unknown["inputTokens"] is None
+
+
+def test_search_records_quality() -> None:
+    """찾은 개수는 문단 수, 출처는 중복을 뺀 문서다. 0건도 남는다."""
+    log = start_llm_log()
+
+    record_search(
+        domain="policy",
+        operation="search_notices",
+        scores=[0.81234, 0.7, 0.6],
+        source_ids=["B", "A", "B"],
+    )
+    record_search(domain="policy", operation="search_notices", scores=[], source_ids=[])
+
+    found, empty = log.searches
+    assert found == {
+        "domain": "policy",
+        "operation": "search_notices",
+        "count": 3,
+        "topScore": 0.8123,
+        "sourceIds": ["B", "A"],
+    }
+    assert (empty["count"], empty["topScore"], empty["sourceIds"]) == (0, None, [])
+
+
+def test_recording_outside_turn_does_nothing() -> None:
+    """적재 배치나 평가처럼 턴 밖에서 불러도 오류가 나지 않는다."""
+
+    def record() -> None:
+        record_search(domain="policy", operation="search_notices", scores=[0.5], source_ids=["A"])
+        record_call(
+            domain="policy",
+            kind="EMBEDDING",
+            operation="embed_question",
+            model="embedding-model",
+            latency_ms=1,
+            usage=None,
+            error_type=None,
+        )
+
+    Context().run(record)  # 기록장이 없는 빈 맥락에서 부른다

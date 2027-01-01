@@ -18,9 +18,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.agent.intent import Intent, IntentLLM
 from app.agent.llm_limit import take_llm_call
-from app.agent.llm_log import classify_error, record_call
 from app.agent.prompts import INTENT_PROMPT
 from app.core.config import get_settings
+from app.core.llm_log import classify_error, record_call
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +76,8 @@ def make_intent_llm(
             raise
         finally:
             record_call(
+                domain="agent",
+                kind="LLM",
                 operation="extract_intent",
                 model=INTENT_MODEL,
                 latency_ms=round((time.monotonic() - started) * 1000),

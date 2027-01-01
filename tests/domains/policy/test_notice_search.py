@@ -3,13 +3,16 @@
 실제 임베딩 API는 부르지 않는다. 가짜 임베더와 축 벡터(한 칸만 1인 벡터)를 쓴다.
 """
 
+import asyncio
 from collections.abc import Sequence
 from datetime import date
 
 import pytest
+from google.genai.errors import ClientError
 from pydantic import ValidationError
 
 from app.core.exceptions import ExternalAPIError
+from app.core.llm_log import start_llm_log
 from app.domains.policy import service
 from app.domains.policy.embedding import EmbeddingProvider, EmbeddingResult
 from app.domains.policy.models import EMBEDDING_DIM, EMBEDDING_MODEL
@@ -215,6 +218,81 @@ async def test_log_has_no_question_text(fake_search, caplog) -> None:
 
     assert caplog.records
     assert all(QUESTION not in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.anyio
+async def test_usage_and_quality_are_recorded_without_text(fake_search) -> None:
+    """토큰과 검색 품질은 남고, 질문과 문단 내용은 남지 않는다 (ai #69)."""
+    _, hits = fake_search
+    hits += [_hit(11, 0.2), _hit(5, 0.35), _hit(7, 0.4, notice_id="SH_2026")]
+    log = start_llm_log()
+
+    await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    [call] = log.calls
+    assert (call["domain"], call["kind"], call["model"]) == ("policy", "EMBEDDING", EMBEDDING_MODEL)
+    assert (call["inputTokens"], call["status"], call["attempt"]) == (12, "OK", None)
+    assert call["inputChars"] == len(QUESTION)
+    [found] = log.searches
+    assert (found["domain"], found["count"], found["topScore"]) == ("policy", 3, 0.8)
+    assert found["sourceIds"] == ["MOLIT_YOUTH_MONTHLY_RENT_2026", "SH_2026"]
+    assert QUESTION not in str(log)
+    assert all(hit.content not in str(log) and hit.source_title not in str(log) for hit in hits)
+
+
+@pytest.mark.anyio
+async def test_filtered_passages_are_still_recorded(fake_search) -> None:
+    """점수가 낮아 답변에서 뺀 문단도 검색 품질에는 남는다."""
+    _, hits = fake_search
+    hits += [_hit(11, 0.4), _hit(5, 0.5)]
+    log = start_llm_log()
+
+    result = await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    assert result.status is ToolResultStatus.NO_RESULT
+    [found] = log.searches
+    assert (found["count"], found["topScore"]) == (2, 0.6)
+
+
+@pytest.mark.anyio
+async def test_empty_search_is_recorded(fake_search) -> None:
+    log = start_llm_log()
+
+    await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    [found] = log.searches
+    assert (found["count"], found["topScore"], found["sourceIds"]) == (0, None, [])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error, raised, reason",
+    [
+        (ClientError(429, {}), ExternalAPIError, "RATE_LIMITED"),
+        (ValueError(QUESTION), ExternalAPIError, "INVALID_OUTPUT"),
+        (asyncio.CancelledError(), asyncio.CancelledError, "CANCELLED"),
+    ],
+)
+async def test_failed_embedding_is_recorded(
+    fake_search, monkeypatch, error, raised, reason
+) -> None:
+    """실패와 취소도 남긴다. 토큰은 0이 아니라 null이고, 검색하지 않았으니 품질은 없다."""
+    embedder = FakeEmbedder()
+
+    async def broken(texts, *, kind):
+        raise error
+
+    monkeypatch.setattr(embedder, "embed", broken)
+    log = start_llm_log()
+
+    with pytest.raises(raised):
+        await service.search_notice_passages(request(), session=None, embedder=embedder)
+
+    [call] = log.calls
+    assert (call["status"], call["errorType"], call["inputTokens"]) == ("ERROR", reason, None)
+    assert call["inputChars"] == len(QUESTION)  # 실패해도 과금됐을 수 있어 추정할 수 있게 남긴다
+    assert log.searches == []
+    assert QUESTION not in str(log)
 
 
 @pytest.mark.anyio

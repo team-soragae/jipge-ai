@@ -14,7 +14,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.llm_limit import LLMCallBlockedError
-from app.agent.llm_log import classify_error, record_fallback
+from app.core.llm_log import classify_error, record_fallback
 
 logger = logging.getLogger(__name__)
 

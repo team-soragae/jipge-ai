@@ -42,6 +42,7 @@ uv run alembic upgrade head              # jipge_ai 스키마 마이그레이션
 - 라우터와 Tool Registry에는 3개 도메인이 이미 등록되어 있다. 공용 파일을 고치지 않고 자기 도메인 폴더 안에서 작업한다.
 - Tool·API 경계는 Pydantic 스키마로 검증한다. LLM이 만든 입력도 검증한다. `user_id`는 인증 정보에서 받고 LLM이 만들지 않는다.
 - 금액·날짜·판정 같은 핵심 결과는 Tool 반환값을 그대로 보존한다. 카드 = Tool 결과, LLM은 설명만.
+- LLM·임베딩을 부르는 코드는 반드시 `app.core.llm_log.record_call()`도 부른다. 질문과 결과 원문은 넘기지 않는다. 대화 턴 밖에서 도는 적재 배치는 대상이 아니다.
 - 동기 OCR·CPU 작업이나 블로킹 HTTP를 이벤트 루프에서 직접 실행하지 않는다. 모듈 import 시 외부 API를 호출하지 않는다.
 
 ## 4. DB 마이그레이션 (Alembic)

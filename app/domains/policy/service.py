@@ -5,12 +5,14 @@
 공고문 검색은 notice_search.py가 하고, 여기서는 질문 임베딩과 결과 모양을 맡는다.
 """
 
+import asyncio
 import logging
 from time import perf_counter
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import BadRequestError, ExternalAPIError
+from app.core.llm_log import classify_error, record_call, record_search
 from app.db.session import get_sessionmaker
 from app.domains.policy.chunking import CHUNK_VERSION
 from app.domains.policy.districts import SEOUL_DISTRICTS
@@ -139,10 +141,29 @@ async def search_notice_passages(
     """
     assert req.question is not None  # PolicySearchRequest 검증에서 보장
     started = perf_counter()
+    tokens = error_type = None
     try:
         embedded = await embedder.embed([req.question], kind="query")
+        tokens = embedded.total_tokens
+    except asyncio.CancelledError:  # 부른 쪽의 시간 제한에 걸렸다
+        error_type = "CANCELLED"
+        raise
     except Exception as e:
+        error_type = classify_error(e)
         raise ExternalAPIError("공고문 검색 질문을 처리하지 못했습니다.") from e
+    finally:
+        # 사용량을 턴 trace에 남긴다(ai #69). 질문 원문은 넘기지 않는다
+        record_call(
+            domain="policy",
+            kind="EMBEDDING",
+            operation="embed_question",
+            model=embedder.model,
+            latency_ms=round((perf_counter() - started) * 1000),
+            usage={"input_tokens": tokens},
+            input_chars=len(req.question),
+            error_type=error_type,
+            attempt=None,  # embed()가 안에서 재시도해 횟수를 모른다. 시간에는 대기도 들어 있다
+        )
 
     hits = await search_passages(
         session,
@@ -150,6 +171,14 @@ async def search_notice_passages(
         embedding_model=embedder.model,
         top_k=req.top_k,
         policy_ids=[p.value for p in req.policy_ids],
+    )
+    # 점수로 거르기 전 결과를 남긴다. 걸러진 점수도 있어야 MIN_PASSAGE_SCORE를 다시 정할 수 있다
+    record_search(
+        domain="policy",
+        operation="search_notices",
+        scores=[h.score for h in hits],
+        # chunk_id는 다시 적재하면 바뀌어 공고 ID를 남긴다
+        source_ids=[h.notice_id for h in hits],
     )
     relevant = [h for h in hits if h.score >= MIN_PASSAGE_SCORE]
     passages = [
