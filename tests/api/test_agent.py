@@ -13,6 +13,7 @@ from httpx import Response
 from app.agent import tool_runner
 from app.agent.follow_up import SAME_NOTICES_TEXT
 from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
+from app.agent.what_if import ASK_SUPPOSED_TEXT
 from app.api import agent
 from app.api.agent import (
     NOTICE_TEXT_GUIDE,
@@ -1040,3 +1041,57 @@ async def test_notice_text_question_gets_own_guide(run_turn_calls, monkeypatch) 
     assert run_turn_calls["answer"] == [NOTICE_TEXT_GUIDE]
     assert [event for event, _ in run_turn_calls["events"] if event == "card"] == []
     assert run_turn_calls["events"][-1][0] == "done"
+
+
+# ---------------------------------------------------------------------------
+# 가정 질문
+# ---------------------------------------------------------------------------
+def suppose(path: SlotPath, value: str, unit: Unit = Unit.NONE) -> SlotItem:
+    return SlotItem(scope=Scope.WHAT_IF, path=path, value=value, unit=unit, period=Period.NONE)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("task", [TaskName.SIMULATE_ELIGIBILITY, TaskName.JUDGE_ELIGIBILITY])
+async def test_what_if_sends_own_card_and_keeps_state(run_turn_calls, monkeypatch, task) -> None:
+    """가정 결과는 WhatIfResultCard로 보내고 isWhatIf로 저장한다. state는 그대로다(C3)."""
+    slots = [
+        say(SlotPath.LEASE_MONTHLYRENTKRW, "50", Unit.MANWON),
+        suppose(SlotPath.LEASE_MONTHLYRENTKRW, "65", Unit.MANWON),
+    ]
+
+    async def llm(text: str) -> Intent:
+        return Intent(task=task, slots=slots)
+
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+
+    await run_message({**TURN, "state": SAVED_STATE}, "지금 월세 50인데 65로 올리면 지원돼?")
+
+    [card] = [data for event, data in run_turn_calls["events"] if event == "card"]
+    [[result]] = run_turn_calls["results"]
+    assert card["type"] == "WhatIfResultCard"
+    assert result["isWhatIf"] is True
+    assert result["tool"] == "judge_eligibility"
+    assert result["resultId"] == card["resultId"]
+    assert result["input"]["lease"] == {"monthly_rent_krw": 500_000}
+    assert run_turn_calls["state"] == [SAVED_STATE]
+    assert "저장된 조건은 바꾸지 않았어요." in run_turn_calls["answer"][0]
+
+
+@pytest.mark.anyio
+async def test_real_judgment_is_not_what_if(run_turn_calls, monkeypatch) -> None:
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(TaskName.JUDGE_ELIGIBILITY))
+    await run_message(TURN, "청년월세 지원 받을 수 있어?")
+    assert run_turn_calls["results"][0][0]["isWhatIf"] is False
+
+
+@pytest.mark.anyio
+async def test_what_if_without_value_asks_what_changes(run_turn_calls, monkeypatch) -> None:
+    """ "월급이 오르면?"처럼 얼마인지 모르면 판정하지 않고 묻는다."""
+    monkeypatch.setattr(
+        agent, "get_intent_llm", lambda: llm_returning(TaskName.SIMULATE_ELIGIBILITY)
+    )
+    await run_message({**TURN, "state": SAVED_STATE}, "월급이 오르면 지원 못 받아?")
+
+    assert run_turn_calls["answer"] == [ASK_SUPPOSED_TEXT]
+    assert run_turn_calls["results"] == [[]]
+    assert run_turn_calls["state"] == [SAVED_STATE]

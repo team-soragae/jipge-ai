@@ -47,6 +47,13 @@ from app.agent.result_text import (
 from app.agent.start_conditions import StartConditions
 from app.agent.tool_runner import run_tool, today_kst
 from app.agent.trace import TurnTrace
+from app.agent.what_if import (
+    ASK_SUPPOSED_TEXT,
+    describe_what_if,
+    find_supposed,
+    to_what_if_card,
+    treat_as_what_if,
+)
 from app.api.auth import client_ip, owner_of, require_event_owner, user_cookies
 from app.api.streams import publish_event, read_events, start_events, wait_for_events
 from app.clients import spring
@@ -103,6 +110,8 @@ class CreateTurnResponse(CamelModel):
 TASK_HANDLERS: dict[TaskName, tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
     TaskName.RECOMMEND_REGIONS: ("housing_recommend_regions", build_region_card),
     TaskName.JUDGE_ELIGIBILITY: ("policy_judge_eligibility", build_policy_card),
+    # 같은 Tool에 가정값을 더해 부른다. 카드와 문장은 what_if.py가 바꾼다
+    TaskName.SIMULATE_ELIGIBILITY: ("policy_judge_eligibility", build_policy_card),
     TaskName.FIND_NOTICES: ("policy_search_notices", build_notice_card),
 }
 
@@ -175,14 +184,17 @@ async def _answer_message(
         # 조건을 저장하기 전에 정한다. 작업이 없으면 조건도 저장하지 않는다
         intent = trace.final_intent = continue_region(intent)
     pending = saved_state.get("pendingQuestion")
-    intent = trace.final_intent = resume_task(intent, pending)
+    intent = trace.final_intent = treat_as_what_if(resume_task(intent, pending))
     if pending and intent.task not in (None, pending["task"]):
         pending = None  # 다른 작업을 말했다. 앞 질문의 답을 더 기다리지 않는다
     # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
     state = update_state(saved_state, text, intent)
+    supposed = find_supposed(intent) if intent.task == TaskName.SIMULATE_ELIGIBILITY else {}
     handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
     if intent.task == TaskName.SEARCH_NOTICE_TEXT:
         answer = NOTICE_TEXT_GUIDE
+    elif intent.task == TaskName.SIMULATE_ELIGIBILITY and not supposed:
+        answer = ASK_SUPPOSED_TEXT
     elif handler is None:
         answer = UNSUPPORTED_TEXT
     else:
@@ -190,7 +202,9 @@ async def _answer_message(
         run = None
         trace.start_tool(tool_name)
         try:
-            run = await run_tool(tool_name, conditions_for_tool(state, intent), today_kst())
+            run = await run_tool(
+                tool_name, conditions_for_tool(state, intent), today_kst(), supposed
+            )
         except JipgeError as error:
             # 조건을 고치면 되는 오류는 안내하고 정상으로 끝낸다. 나머지는 턴 실패다
             trace.fail_tool(error)
@@ -201,7 +215,8 @@ async def _answer_message(
             intent = drop_conditions(intent, rejected_paths(error))
             state = update_state(saved_state, text, intent)
         if run and run.called:
-            component = _card_event(build_card(run.result))
+            card = build_card(run.result)
+            component = _card_event(to_what_if_card(card, supposed) if supposed else card)
             trace.finish_tool(run, component["resultId"])
             await publish_event(key, "card", component)
             components.append(component)
@@ -211,9 +226,13 @@ async def _answer_message(
                     "tool": RESULT_TOOL_NAMES[tool_name],
                     "input": run.saved_input,
                     "output": run.result,
+                    "isWhatIf": bool(supposed),
                 }
             )
-            answer = describe_result(tool_name, run.result, run.saved_input)
+            if supposed:
+                answer = describe_what_if(run.result)
+            else:
+                answer = describe_result(tool_name, run.result, run.saved_input)
             if repeats_notice_card(turn.get("recentMessages"), component):
                 answer = SAME_NOTICES_TEXT
             pending = None

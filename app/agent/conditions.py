@@ -30,10 +30,14 @@ TASKS_SAVING_CONDITIONS = (TaskName.RECOMMEND_REGIONS, TaskName.JUDGE_ELIGIBILIT
 
 
 def conditions_for_tool(state: dict[str, Any], intent: Intent) -> dict[str, Any]:
-    """Tool 입력을 만들 조건. 보통은 저장된 조건이고, 공고 찾기만 이번 문장에서 말한 구를 쓴다.
+    """Tool 입력을 만들 조건. 보통은 저장된 조건이다. 아래 두 작업만 다르다.
 
-    공고 찾기는 조건을 저장하지 않는다. 저장된 구를 쓰면 사용자가 모르는 사이에 그 구로 좁혀진다.
+    - 공고 찾기: 이번 문장에서 말한 구만 쓴다. 저장된 구를 쓰면 사용자가 모르는 사이에 좁혀진다.
+    - 가정 질문: "지금 210인데 260이 되면"의 210을 비교 기준에 합친다. 저장하지는 않는다.
     """
+    if intent.task == TaskName.SIMULATE_ELIGIBILITY:
+        spoken = collect_slots(intent.slots, Scope.CONDITIONS)
+        return merge_conditions(state.get("conditions") or {}, spoken)
     if intent.task != TaskName.FIND_NOTICES:
         return state.get("conditions") or {}
     path = SlotPath.REGION_SIGUNGUCODES

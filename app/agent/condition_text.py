@@ -54,6 +54,17 @@ def _format_names(value: str | list[str]) -> str:
     return "·".join(VALUE_NAMES[code] for code in codes)
 
 
+def describe_value(path: str, value: Any) -> str:
+    """가정한 값만 짧은 말로 바꾼다. 예: 65만 원. 소득·자산은 값을 적지 않는다."""
+    match path:
+        case SlotPath.LEASE_SIGUNGUCODE:
+            return _format_names(value)
+        case SlotPath.LEASE_DEPOSITKRW | SlotPath.LEASE_MONTHLYRENTKRW:
+            return _format_krw(value)
+        case _:
+            return "가정한 값"
+
+
 def describe_condition(path: str, value: Any) -> str:
     """조건 하나를 짧은 말로 바꾼다. 예: 월세 50만 원 이하"""
     match path:

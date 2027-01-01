@@ -30,6 +30,8 @@ ANSWER_EXAMPLES = {
 }
 # 받을 수 있는 범위를 함께 알려 주는 조건 (housing_recommend_regions 명세 4절)
 RANGE_TEXTS = {"conditions.commute.maxMinutes": "최대 통근 시간은 10분에서 120분 사이여야 해요."}
+# 조건 값이 범위를 벗어난 오류. 뒤의 것은 가정한 값이 잘못됐을 때 정책 Tool이 준다
+INVALID_VALUE_CODES = ("INVALID_CONDITION", "POLICY_INVALID_OVERRIDE_VALUE")
 RETRY_REGION = "넣어서 '지역 추천해줘'라고 다시 말씀해 주세요."
 
 # (Tool 이름, 결과 상태)별 문장. 수치는 적지 않는다. 완화 제안만 Tool 결과 그대로 적는다(NFR-014)
@@ -108,14 +110,14 @@ def ask_missing(missing_fields: list[dict[str, Any]], *, in_chat: bool = True) -
 
 def rejected_paths(error: JipgeError) -> list[str]:
     """explain_error가 안내하는 오류에서, 받지 못한 조건의 state 경로."""
-    if error.code == "INVALID_CONDITION":
+    if error.code in INVALID_VALUE_CODES:
         return error.detail["paths"]
     return ["conditions.work.address"]
 
 
 def explain_error(error: JipgeError, *, in_chat: bool = True) -> str | None:
     """사용자가 조건을 고치면 되는 오류의 안내 문구. 그런 오류가 아니면 None."""
-    if error.code == "INVALID_CONDITION":
+    if error.code in INVALID_VALUE_CODES:
         text = "\n".join(_explain_invalid(path) for path in error.detail["paths"])
         return f"{text}\n확인하고 다시 말씀해 주세요." if in_chat else text
     if error.code == "HOUSING_ADDRESS_AMBIGUOUS":

@@ -9,13 +9,14 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
-from pydantic.alias_generators import to_camel
+from pydantic.alias_generators import to_camel, to_snake
 from pydantic_core import to_jsonable_python
 
 from app.agent.tool_inputs import (
     HOUSING_PATHS,
     build_housing_input,
     build_notice_input,
+    build_overrides,
     build_policy_input,
     find_missing_housing,
 )
@@ -71,9 +72,19 @@ def today_kst() -> date:
     return datetime.now(KST).date()
 
 
-async def run_tool(tool_name: str, conditions: dict[str, Any], evaluation_date: date) -> ToolRun:
-    """조건으로 입력을 만들어 Tool을 부른다. 꼭 필요한 조건이 없으면 부르지 않는다."""
+async def run_tool(
+    tool_name: str,
+    conditions: dict[str, Any],
+    evaluation_date: date,
+    supposed: dict[str, Any] | None = None,
+) -> ToolRun:
+    """조건으로 입력을 만들어 Tool을 부른다. 꼭 필요한 조건이 없으면 부르지 않는다.
+
+    supposed는 가정한 {state 경로: 값}이다. 정책 판정만 받는다.
+    """
     tool_input, assumptions = INPUT_BUILDERS[tool_name](conditions, evaluation_date)
+    if supposed:
+        tool_input["overrides"] = build_overrides(tool_input, supposed)
     find_missing = MISSING_FINDERS.get(tool_name)
     missing = find_missing(tool_input) if find_missing else []
 
@@ -87,6 +98,13 @@ async def run_tool(tool_name: str, conditions: dict[str, Any], evaluation_date: 
     result["assumptions"] = [*assumptions, *result["assumptions"]]
 
     saved_input = {name: v for name, v in tool_input.items() if name not in PRIVATE_GROUPS}
+    if supposed:
+        # 가정한 소득·자산도 원값이라 저장하지 않는다
+        saved_input["overrides"] = {
+            path: v
+            for path, v in tool_input["overrides"].items()
+            if to_snake(path.split(".")[1]) not in PRIVATE_GROUPS
+        }
     return ToolRun(result, to_jsonable_python(saved_input), called=not missing)
 
 
