@@ -26,7 +26,7 @@ SAME_NOTICES_TEXT = (
 )
 
 
-def _last_card(recent_messages: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+def last_card(recent_messages: list[dict[str, Any]] | None) -> dict[str, Any] | None:
     """최근 대화(오래된 순)에서 마지막으로 보낸 카드. 없으면 None."""
     cards = [
         component
@@ -38,7 +38,7 @@ def _last_card(recent_messages: list[dict[str, Any]] | None) -> dict[str, Any] |
 
 def follows_region_card(recent_messages: list[dict[str, Any]] | None) -> bool:
     """마지막으로 보낸 카드가 지역추천인지 본다."""
-    last = _last_card(recent_messages)
+    last = last_card(recent_messages)
     return last is not None and last["type"] == "RegionRecommendationCard"
 
 
@@ -48,7 +48,7 @@ def repeats_notice_card(recent_messages: list[dict[str, Any]] | None, card: dict
     최근 대화에는 카드의 요약 문장만 있어 그것을 비교한다. 요약에 다 적지 못할 만큼 공고가
     많으면 같은지 알 수 없어 False다.
     """
-    last = _last_card(recent_messages)
+    last = last_card(recent_messages)
     if last is None or card["type"] != "NoticeListCard" or last["type"] != card["type"]:
         return False
     if not 0 < len(card["props"]["notices"]) <= MAX_FALLBACK_NOTICES:
