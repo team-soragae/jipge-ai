@@ -26,7 +26,6 @@ from app.agent.tool_inputs import housing_form_to_conditions
 from app.agent.tool_runner import run_tool, today_kst
 from app.api.agent import CamelModel
 from app.api.auth import (
-    ANY_MEMBER,
     owner_of,
     require_event_owner,
     subject_from_request,
@@ -148,13 +147,13 @@ async def publish_run_error(key: str, exc: Exception) -> None:
     await publish_event(key, "error", {**error, "retryable": True, "partial": False})
 
 
-async def start_run(message: str, owner: str = ANY_MEMBER) -> tuple[str, str]:
+async def start_run(message: str, owner: str) -> tuple[str, str]:
     """실행 하나를 시작한다. runId를 만들고 첫 status를 Stream에 넣는다. (run_id, key)를 돌려준다.
 
     탭 실행과 등기부 분석 진행(documents.py)이 같이 쓴다. 202 응답보다 먼저 불러야 한다:
     그래야 화면이 바로 GET /runs/{runId}/events를 열어도 Stream이 있다.
     사용자 확인은 이 함수보다 먼저 한다. 401이면 Stream을 만들지 않는다.
-    owner(owner_of(subject))를 넘기면 그 사용자만 이벤트를 볼 수 있다.
+    owner는 owner_of(subject) 값이다. 그 사용자만 이벤트를 볼 수 있다.
     """
     # TODO: runId 형식은 명세에 없다 (확인 필요). turnId처럼 run_ + ULID로 둔다.
     run_id = f"run_{ULID()}"

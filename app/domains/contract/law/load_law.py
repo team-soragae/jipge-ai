@@ -3,7 +3,8 @@
 law_chunks.json 전체를 임베딩한 뒤, 한 트랜잭션에서 기존 행을 지우고 다시 넣는다.
 중간에 실패하면 지우기도 취소되어 이전 데이터가 그대로 남는다.
 
-실행 (jipge-infra DB가 켜져 있고 `uv run alembic upgrade head`가 끝난 상태, GOOGLE_API_KEY 필요):
+실행 (jipge-infra DB가 켜져 있고 `uv run alembic upgrade head`가 끝난 상태,
+CONTRACT_GOOGLE_API_KEY 필요):
     uv run python -m app.domains.contract.law.load_law
 """
 
