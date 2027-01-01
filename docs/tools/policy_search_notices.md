@@ -70,7 +70,7 @@
 검색 대상 문서(ai #52, 목록은 `app/domains/policy/batch/sources.yaml`):
 
 - 공고문: 서울시·국토부 청년월세, SH·LH 서울 공고. 원문 PDF는 사람이 받는다(SH·LH는 robots.txt로 봇 수집 금지)
-- 서울주거포털 정책 안내 페이지: `notice_id`가 `GUIDE_`, 출처 문서명(`source_title`)이 `[포털 안내] `로 시작한다. 안내와 공고문 내용이 다르면 공고문을 우선해 답한다
+- 안내 페이지(서울주거포털 정책 안내, 주택도시기금 대출 상품 안내): `notice_id`가 `GUIDE_`, 출처 문서명(`source_title`)이 `[포털 안내] ` 또는 `[주택도시기금 안내] `처럼 `[… 안내] `로 시작한다. 안내와 공고문 내용이 다르면 공고문을 우선해 답한다
 - 쪽 번호가 없는 문서(안내 페이지 md, hwpx)는 `page`가 `null`이다
 
 - `rule_version`: 사용하지 않으면 `null`

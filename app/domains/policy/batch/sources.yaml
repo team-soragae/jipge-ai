@@ -169,8 +169,45 @@ notices:
       - file: 11_LH_집주인임대_건설개량형/*모집공고문*.pdf
         source_title: 집주인 임대주택(건설개량형) 예비입주자 모집공고문
 
-  # 보류: 12 서울양원S2BL 신혼희망타운 행복주택(폴더에 대구경북 공고가 잘못 들어 있음. 링크 정정 후 다시 받기)
-  # 보류: 13 청년안심주택, 14 장기안심주택 최신 공고(아직 파일 없음)
+  # 제외: 12 서울양원S2BL 신혼희망타운 행복주택, 06 동작구 신혼부부(신혼부부 대상이라 청년 1인 가구 범위 밖)
+  # 선택: 14 장기안심주택 최신 공고(포털 안내 페이지로 대신함)
+
+  - notice_id: LH_YOUTH_JEONSE_RENTAL_2026
+    provider: LH
+    title: 2026년 청년 전세임대 1순위 입주자 수시모집
+    notice_date: 2026-02-24 # 공고문에 공고일 표기가 없어 신청 시작일로 둠
+    apply_start: 2026-02-24
+    apply_end: 2026-12-31 # 수시모집. 2027년 공고가 나오면 교체
+    url: https://apply.lh.or.kr
+    sources:
+      - file: 15_LH_청년전세임대/*청년전세임대*.pdf
+        source_title: 2026년 청년 전세임대 1순위 입주자 수시모집 공고문
+
+  # ---------------------------------------------------------------- 청년안심주택 (청년안심주택 누리집 모집공고)
+  - notice_id: SH_YOUTH_SAFE_HOUSING_PUBLIC_2026_3
+    policy_id: YOUTH_SAFE_HOUSING
+    provider: SH
+    title: 2026년 3차 서울시 청년안심주택(공공임대) 입주자 모집공고
+    notice_date: 2026-12-28
+    apply_start: 2027-01-25 # 청년계층 인터넷 청약
+    apply_end: 2027-01-27
+    url: https://soco.seoul.go.kr/youth/bbs/BMSR00015/list.do?menuNo=400008
+    sources:
+      - file: 13_청년안심주택_최신공고/13-2_공공임대/*.pdf
+        source_title: 2026년 3차 청년안심주택(공공임대) 입주자 모집공고문
+
+  - notice_id: SEOUL_YOUTH_SAFE_HOUSING_PRIVATE_QUEENSW
+    policy_id: YOUTH_SAFE_HOUSING
+    provider: SEOUL # 민간임대: 사업자가 모집하고 서울시 청년안심주택 누리집에 게시
+    title: "[민간임대] 청량리역 퀸즈W 청량리역 청년안심주택 추가모집공고"
+    district: 동대문구
+    notice_date: 2026-12-31
+    apply_start: 2026-12-31
+    apply_end: 2027-01-05
+    url: https://soco.seoul.go.kr/youth/bbs/BMSR00015/view.do?boardId=6963&menuNo=400008
+    sources:
+      - file: 13_청년안심주택_최신공고/13-1_민간임대/*.pdf
+        source_title: 청량리역 퀸즈W 청년안심주택(민간임대) 추가모집공고문
 
   # ---------------------------------------------------------------- 서울주거포털 안내 페이지
   # notice_date는 수집일. 접수 기간이 없어 상시(ALWAYS_OPEN)로 들어간다
@@ -325,3 +362,35 @@ notices:
     sources:
       - file: jeonse_fraud_support.md
         source_title: 전세사기 피해 지원
+
+  # ---------------------------------------------------------------- 주택도시기금 대출 상품 안내 (robots.txt Allow: /)
+  # 판정 규칙 없음(근거 검색 전용). notice_date는 수집일
+  - notice_id: GUIDE_LOAN_YOUTH_JEONSE
+    kind: GUIDE
+    provider: MOLIT
+    title: 주택도시기금 청년전용 버팀목전세자금 안내
+    notice_date: 2027-01-01
+    url: https://nhuf.molit.go.kr/FP/FP05/FP0502/FP05020301.jsp
+    sources:
+      - file: loan_youth_jeonse.md
+        source_title: 청년전용 버팀목전세자금
+
+  - notice_id: GUIDE_LOAN_YOUTH_MONTHLY
+    kind: GUIDE
+    provider: MOLIT
+    title: 주택도시기금 청년전용 보증부월세대출 안내
+    notice_date: 2027-01-01
+    url: https://nhuf.molit.go.kr/FP/FP05/FP0502/FP05020701.jsp
+    sources:
+      - file: loan_youth_monthly.md
+        source_title: 청년전용 보증부월세대출
+
+  - notice_id: GUIDE_LOAN_JEONSE
+    kind: GUIDE
+    provider: MOLIT
+    title: 주택도시기금 버팀목전세자금 안내
+    notice_date: 2027-01-01
+    url: https://nhuf.molit.go.kr/FP/FP05/FP0502/FP05020101.jsp
+    sources:
+      - file: loan_jeonse.md
+        source_title: 버팀목전세자금
