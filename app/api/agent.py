@@ -30,6 +30,7 @@ from app.agent.intent import TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm, require_intent_key_in_prod
 from app.agent.llm_limit import LLMCallBlockedError
 from app.agent.llm_log import start_llm_log
+from app.agent.pending import make_pending, resume_task
 from app.agent.result_text import (
     ask_missing,
     describe_result,
@@ -112,7 +113,7 @@ AI_FAILED_ERROR = ("AI_FAILED", "답변을 가져오지 못했습니다. 잠시 
 UNAVAILABLE_ERROR = (UpstreamUnavailableError.code, UpstreamUnavailableError.message)
 UNSUPPORTED_TEXT = (
     "지금은 지역 추천과 지원정책 자격 확인을 도와드릴 수 있어요. "
-    "등기부 분석은 위험분석 화면에서 등기부를 올리면 할 수 있어요."
+    "등기부 위험분석은 위험분석 탭에서 등기부를 올리면 할 수 있어요."
 )
 
 
@@ -160,6 +161,10 @@ async def _answer_message(
             return question, saved_state
         # 조건을 저장하기 전에 정한다. 작업이 없으면 조건도 저장하지 않는다
         intent = trace.final_intent = continue_region(intent)
+    pending = saved_state.get("pendingQuestion")
+    intent = trace.final_intent = resume_task(intent, pending)
+    if pending and intent.task not in (None, pending["task"]):
+        pending = None  # 다른 작업을 말했다. 앞 질문의 답을 더 기다리지 않는다
     # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
     state = update_state(saved_state, text, intent)
     handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
@@ -194,14 +199,19 @@ async def _answer_message(
                 }
             )
             answer = describe_result(tool_name, run.result)
+            pending = None
         elif run:
             trace.finish_tool(run, None)
             # Tool을 부르지 않았으니 카드도 저장할 결과도 없다(공통 계약 7.4절)
-            answer = ask_missing(run.result["missing_fields"])
+            missing = run.result["missing_fields"]
+            answer = ask_missing(missing)
+            pending = make_pending(intent.task, [field["path"] for field in missing])
     unused_rent = explain_unused_rent(text, intent, state)
     if unused_rent:
         answer = f"{answer}\n{unused_rent}"
     answer = add_condition_text(answer, saved_state, text, intent)
+    if state.get("pendingQuestion") != pending:
+        state = {**state, "pendingQuestion": pending}
     return answer, state
 
 

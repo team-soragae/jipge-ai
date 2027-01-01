@@ -7,7 +7,13 @@ from typing import Any
 
 import pytest
 
-from app.agent.result_text import HOUSING_NAMES, ask_missing, describe_result, explain_error
+from app.agent.result_text import (
+    ANSWER_EXAMPLES,
+    HOUSING_NAMES,
+    ask_missing,
+    describe_result,
+    explain_error,
+)
 from app.agent.tool_inputs import build_housing_input, find_missing_housing
 from app.agent.tool_runner import MISSING_REASON_CODES, InvalidConditionError
 from app.core.exceptions import DomainError
@@ -67,7 +73,7 @@ def test_other_error_is_not_explained(error: Any) -> None:
 
 
 def test_every_required_condition_has_name() -> None:
-    assert set(HOUSING_NAMES) == set(MISSING_REASON_CODES)
+    assert set(HOUSING_NAMES) == set(ANSWER_EXAMPLES) == set(MISSING_REASON_CODES)
     tool_input, _ = build_housing_input({}, None)
     text = ask_missing([{"path": path} for path in find_missing_housing(tool_input)])
     assert "직장 위치" in text and "거래 유형" in text

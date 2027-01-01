@@ -1,8 +1,8 @@
 """Tool 결과에 맞는 답변 문구. (Part: 에이전트 / 담당: 소민)
 
 LLM을 쓰지 않고 코드가 고른다. 결과가 없거나 실패했으면 그대로 말한다(치명 오류 C5).
-추천 카드가 나오기 전에는 조건만 짧게 답하면 이어서 추천하지 못한다(follow_up.py).
-그래서 부족한 조건을 물을 때는 추천 요청과 함께 다시 말하도록 안내한다.
+부족한 조건을 물은 뒤에는 그 조건만 답해도 이어서 추천한다(pending.py). "강남역"처럼 이름 없이
+답하면 LLM이 무슨 조건인지 못 뽑을 수 있어, 조건 이름을 붙인 예시를 함께 보여 준다.
 """
 
 from typing import Any
@@ -17,6 +17,15 @@ HOUSING_NAMES = {
     "conditions.budget.depositMaxKrw": "보증금 상한",
     "conditions.budget.monthlyRentMaxKrw": "월세 상한",
     "conditions.housing.rentTypes": "거래 유형(전세·월세)",
+}
+# 부족한 조건을 물을 때 보여 주는 답변 예시
+ANSWER_EXAMPLES = {
+    "conditions.work.address": "직장은 강남역",
+    "conditions.commute.maxMinutes": "통근 30분",
+    "conditions.budget.depositMaxKrw": "보증금 1000만원",
+    "conditions.budget.monthlyRentMaxKrw": "월세 50만원",
+    # 월세 상한을 말하면 거래 유형도 월세로 본다. 금액까지 보여 줘야 한 번 더 묻지 않는다
+    "conditions.housing.rentTypes": "월세 50만원",
 }
 # 받을 수 있는 범위를 함께 알려 주는 조건 (housing_recommend_regions 명세 4절)
 RANGE_TEXTS = {"conditions.commute.maxMinutes": "최대 통근 시간은 10분에서 120분 사이여야 해요."}
@@ -58,7 +67,10 @@ def ask_missing(missing_fields: list[dict[str, Any]], *, in_chat: bool = True) -
     """조건이 부족해 추천하지 못했다고 알리고, 필요한 조건을 묻는다. 탭에는 말하라고 하지 않는다."""
     names = ", ".join(HOUSING_NAMES[field["path"]] for field in missing_fields)
     text = f"지역을 추천하려면 조건이 더 필요해요: {names}"
-    return f"{text}\n이 조건을 {RETRY_REGION}" if in_chat else text
+    if not in_chat:
+        return text
+    example = ", ".join(ANSWER_EXAMPLES[field["path"]] for field in missing_fields)
+    return f"{text}\n이 조건만 답해 주셔도 돼요. 예: '{example}'"
 
 
 def rejected_paths(error: JipgeError) -> list[str]:
