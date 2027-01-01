@@ -31,12 +31,20 @@ from app.agent.follow_up import (
     continue_region,
     explain_unused_rent,
     follows_region_card,
+    last_card,
     repeats_notice_card,
 )
-from app.agent.intent import TaskName, extract_intent
+from app.agent.intent import Intent, TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm, require_intent_key_in_prod
 from app.agent.llm_limit import LLMCallBlockedError
 from app.agent.llm_log import start_llm_log
+from app.agent.notice_text import (
+    ask_which_notice,
+    describe_passages,
+    make_question,
+    points_to_notice,
+    shown_titles,
+)
 from app.agent.pending import make_pending, resume_task
 from app.agent.result_text import (
     ask_missing,
@@ -45,7 +53,7 @@ from app.agent.result_text import (
     rejected_paths,
 )
 from app.agent.start_conditions import StartConditions
-from app.agent.tool_runner import run_tool, today_kst
+from app.agent.tool_runner import run_tool, search_notice_text, today_kst
 from app.agent.trace import TurnTrace
 from app.agent.what_if import (
     ASK_SUPPOSED_TEXT,
@@ -130,12 +138,8 @@ AI_FAILED_ERROR = ("AI_FAILED", "답변을 가져오지 못했습니다. 잠시 
 # 하루 LLM 호출 상한에 걸렸을 때. 따로 정한 코드가 없어 "LLM 응답 없음"과 같은 코드를 쓴다
 UNAVAILABLE_ERROR = (UpstreamUnavailableError.code, UpstreamUnavailableError.message)
 UNSUPPORTED_TEXT = (
-    "지금은 지역 추천, 지원정책 자격 확인, 공고 찾기를 도와드릴 수 있어요. "
+    "지금은 지역 추천, 지원정책 자격 확인, 공고 찾기와 공고 내용 확인을 도와드릴 수 있어요. "
     "등기부 위험분석은 위험분석 탭에서 등기부를 올리면 할 수 있어요."
-)
-# 공고 내용 질문(SEARCH_NOTICE_TEXT)은 아직 연결하지 않았다. 연결하면 지운다
-NOTICE_TEXT_GUIDE = (
-    "공고에 적힌 내용은 아직 답해 드리지 못해요. 공고 카드에서 제목을 누르면 원문을 볼 수 있어요."
 )
 
 
@@ -192,7 +196,7 @@ async def _answer_message(
     supposed = find_supposed(intent) if intent.task == TaskName.SIMULATE_ELIGIBILITY else {}
     handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
     if intent.task == TaskName.SEARCH_NOTICE_TEXT:
-        answer = NOTICE_TEXT_GUIDE
+        answer = await _answer_notice_text(turn, text, intent, trace)
     elif intent.task == TaskName.SIMULATE_ELIGIBILITY and not supposed:
         answer = ASK_SUPPOSED_TEXT
     elif handler is None:
@@ -249,6 +253,22 @@ async def _answer_message(
     if state.get("pendingQuestion") != pending:
         state = {**state, "pendingQuestion": pending}
     return answer, state
+
+
+async def _answer_notice_text(
+    turn: dict[str, Any], text: str, intent: Intent, trace: TurnTrace
+) -> str:
+    """공고 내용 질문에 답한다. 답변에만 쓰므로 카드도 저장할 결과도 없다(공통 계약 7.4절)."""
+    title = None
+    if points_to_notice(text):
+        titles = shown_titles(last_card(turn.get("recentMessages")))
+        if len(titles) != 1:
+            return ask_which_notice(titles)
+        title = titles[0]
+    trace.start_tool("policy_search_notices")
+    run = await search_notice_text(make_question(text, intent, title), today_kst())
+    trace.finish_tool(run, None)
+    return describe_passages(run.result, title)
 
 
 async def _report_failure(

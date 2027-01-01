@@ -16,7 +16,6 @@ from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPat
 from app.agent.what_if import ASK_SUPPOSED_TEXT
 from app.api import agent
 from app.api.agent import (
-    NOTICE_TEXT_GUIDE,
     UNSUPPORTED_TEXT,
     MessageInput,
     OnboardingInput,
@@ -1032,15 +1031,49 @@ async def test_same_notices_are_not_called_new(run_turn_calls, monkeypatch) -> N
 
 
 @pytest.mark.anyio
-async def test_notice_text_question_gets_own_guide(run_turn_calls, monkeypatch) -> None:
-    """공고 내용은 아직 답하지 못한다. 등기부 이야기 대신 원문을 보는 방법을 알려 준다."""
+async def test_notice_text_question_answers_without_card_or_result(
+    run_turn_calls, monkeypatch
+) -> None:
+    """찾은 문단을 답변으로 보낸다. 카드와 저장 결과는 없고 조건도 그대로다(공통 계약 7.4절)."""
+    questions = []
+    title = "행복주택 모집공고"
+
+    async def fake_search(question: str, evaluation_date: Any) -> tool_runner.ToolRun:
+        questions.append(question)
+        passage = {
+            "notice_title": title,
+            "source_title": title,
+            "page": 3,
+            "clause": None,
+            "content": "만 19세 이상 39세 이하",
+            "url": "https://example.com/1",
+        }
+        result = {"status": "OK", "data": {"passages": [passage]}, "missing_fields": []}
+        return tool_runner.ToolRun(result, {"operation": "SEARCH_PASSAGES"}, called=True)
+
+    monkeypatch.setattr(agent, "search_notice_text", fake_search)
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(TaskName.SEARCH_NOTICE_TEXT))
+    summary = f"공고 1건: {title}(서울 전체, 접수 예정)"
+    messages = [
+        {"role": "ASSISTANT", "components": [{"type": "NoticeListCard", "fallbackText": summary}]}
+    ]
+    turn = {**TURN, "state": SAVED_STATE, "recentMessages": messages}
 
-    await run_message(TURN, "이 공고 신청 자격 알려 줘")
+    await run_message(turn, "이 공고 신청 자격 알려 줘")
 
-    assert run_turn_calls["answer"] == [NOTICE_TEXT_GUIDE]
+    assert questions == [f"{title} 이 공고 신청 자격 알려 줘"]
+    assert "만 19세 이상 39세 이하" in run_turn_calls["answer"][0]
+    assert run_turn_calls["results"] == [[]]
+    assert run_turn_calls["state"] == [SAVED_STATE]
     assert [event for event, _ in run_turn_calls["events"] if event == "card"] == []
-    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+async def test_notice_text_question_asks_which_notice(run_turn_calls, monkeypatch) -> None:
+    """ "이 공고"가 어느 공고인지 모르면 찾지 않고 묻는다."""
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(TaskName.SEARCH_NOTICE_TEXT))
+    await run_message(TURN, "이 공고 신청 자격 알려 줘")
+    assert run_turn_calls["answer"][0].startswith("어느 공고인지")
 
 
 # ---------------------------------------------------------------------------
