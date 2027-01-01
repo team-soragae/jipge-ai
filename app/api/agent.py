@@ -111,7 +111,10 @@ TIMEOUT_ERROR = ("TIMEOUT", "처리 시간이 길어져 작업을 멈췄어요. 
 AI_FAILED_ERROR = ("AI_FAILED", "답변을 가져오지 못했습니다. 잠시 후 다시 시도해주세요.")
 # 하루 LLM 호출 상한에 걸렸을 때. 따로 정한 코드가 없어 "LLM 응답 없음"과 같은 코드를 쓴다
 UNAVAILABLE_ERROR = (UpstreamUnavailableError.code, UpstreamUnavailableError.message)
-UNSUPPORTED_TEXT = "지금은 지역 추천과 지원정책 자격 확인을 도와드릴 수 있어요."
+UNSUPPORTED_TEXT = (
+    "지금은 지역 추천과 지원정책 자격 확인을 도와드릴 수 있어요. "
+    "등기부 위험분석은 위험분석 탭에서 등기부를 올리면 할 수 있어요."
+)
 
 
 def _card_event(card: dict[str, Any]) -> dict[str, Any]:
