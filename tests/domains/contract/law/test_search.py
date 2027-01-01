@@ -86,7 +86,7 @@ def _call_tool(monkeypatch, conn: FakeConnection):
 
 @pytest.fixture
 def use_key(monkeypatch) -> None:
-    settings = ContractSettings(_env_file=None, GOOGLE_API_KEY=SecretStr("test-key"))
+    settings = ContractSettings(_env_file=None, google_api_key=SecretStr("test-key"))
     monkeypatch.setattr(embedding, "get_contract_settings", lambda: settings)
 
 

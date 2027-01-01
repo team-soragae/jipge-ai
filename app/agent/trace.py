@@ -9,7 +9,8 @@
 
 import hashlib
 import logging
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.agent.intent import Intent, Scope, collect_slots
@@ -45,28 +46,37 @@ class TurnTrace:
     stage: str = "START"  # 지금 하는 일. 실패하면 failedStage가 된다
     intent: Intent | None = None  # 처음 뽑은 의도. 시작 카드 제출이면 None
     final_intent: Intent | None = None  # 앞 추천을 이어 가며 바뀐 뒤의 의도
-    tool: dict[str, Any] | None = None
+    tools: list[dict[str, Any]] = field(default_factory=list)  # 부른 순서대로 담는다
+    tool_started: float = 0.0  # 마지막 Tool을 부르기 시작한 시각. Tool은 차례로 실행한다
 
     def start_tool(self, name: str) -> None:
         """Tool을 부르기 전에 적는다. 도중에 멈춰도 어느 Tool이었는지 남는다."""
         self.stage = "TOOL"
-        self.tool = {"name": name, "called": None, "status": "STARTED"}
+        self.tools.append({"name": name, "called": None, "status": "STARTED"})
+        self.tool_started = time.monotonic()
 
     def finish_tool(self, run: ToolRun, result_id: str | None) -> None:
-        assert self.tool is not None
-        self.tool |= {
+        self.tools[-1] |= {
             "called": run.called,
             "status": run.result["status"],
             "argPaths": sorted(name for name, v in run.saved_input.items() if v is not None),
             "missing": [item["path"] for item in run.result["missing_fields"]],
             "resultId": result_id,
+            # 조건이 부족해 부르지 않았으면 Tool이 걸린 시간이 아니다
+            "latencyMs": self._tool_ms() if run.called else None,
         }
         self.stage = "ANSWER"
 
     def fail_tool(self, error: JipgeError) -> None:
         """Tool이 조건을 거절했다. 안내하고 끝내는 오류라 턴은 성공할 수 있다."""
-        assert self.tool is not None
-        self.tool |= {"status": "ERROR", "errorCode": error.code}
+        self.tools[-1] |= {
+            "status": "ERROR",
+            "errorCode": error.code,
+            "latencyMs": self._tool_ms(),
+        }
+
+    def _tool_ms(self) -> int:
+        return round((time.monotonic() - self.tool_started) * 1000)
 
     def build(
         self, state_after: dict[str, Any] | None = None, error: BaseException | None = None
@@ -83,6 +93,9 @@ class TurnTrace:
     ) -> dict[str, Any]:
         settings = get_settings()
         final = self.final_intent
+        if self.tools and self.tools[-1]["status"] == "STARTED":
+            # 시간 초과나 오류로 도중에 멈췄다. 멈출 때까지 걸린 시간을 남긴다
+            self.tools[-1]["latencyMs"] = self._tool_ms()
         return {
             "v": TRACE_VERSION,
             "testRound": settings.test_round,
@@ -92,7 +105,7 @@ class TurnTrace:
             "llm": self._describe_llm(),
             "finalTask": final.task if final else None,
             **self._describe_conditions(state_after),
-            "tool": self.tool,
+            "tools": self.tools,
             "failedStage": self.stage if error else None,
             "errorType": _error_name(error) if error else None,
             "llmCalls": self.llm_log.calls,
