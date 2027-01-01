@@ -9,6 +9,15 @@ from app.core.config import get_settings
 from app.main import create_app
 
 
+@pytest.fixture(autouse=True)
+def llm_switch_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """각자의 .env와 상관없이 LLM 스위치를 켠다. 모델은 각 테스트가 가짜로 바꾼다."""
+    monkeypatch.setenv("LLM_ENABLED", "true")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 @pytest.fixture
 def client() -> Iterator[TestClient]:
     get_settings.cache_clear()

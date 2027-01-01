@@ -31,11 +31,19 @@ class Settings(BaseSettings):
     test_round: int | None = None  # 외부 테스트 회차
     app_version: str | None = None  # 배포한 이미지 태그
 
-    @field_validator("test_round", mode="before")
+    @field_validator("test_round", "llm_enabled", mode="before")
     @classmethod
     def _empty_is_none(cls, value: object) -> object:
         """compose가 값이 없으면 빈 글자를 넘긴다. 그것 때문에 서버가 안 켜지면 안 된다."""
         return None if value == "" else value
+
+    # 채팅에서 유료 LLM·임베딩을 부를지 정한다. 비우면 운영(prod)에서만 부른다
+    llm_enabled: bool | None = None
+
+    @property
+    def llm_on(self) -> bool:
+        """LLM·임베딩을 부르기 전에 확인하는 값. 데이터 적재 배치는 이 값을 보지 않는다."""
+        return self.app_env == "prod" if self.llm_enabled is None else self.llm_enabled
 
     # PostgreSQL (jipge-infra Docker 기준, AI 전용 계정·스키마 jipge_ai)
     db_host: str = "localhost"

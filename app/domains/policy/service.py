@@ -11,6 +11,7 @@ from time import perf_counter
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.exceptions import BadRequestError, ExternalAPIError
 from app.core.llm_log import classify_error, record_call, record_search
 from app.db.session import get_sessionmaker
@@ -124,6 +125,8 @@ async def policy_search_notices(req: PolicySearchRequest) -> common.ToolResult[P
         async with get_sessionmaker()() as session:
             return await list_notices(req, session=session)
 
+    if not get_settings().llm_on:
+        raise ExternalAPIError("LLM 스위치가 꺼져 있어 공고문을 검색하지 않습니다.")
     try:
         embedder = make_embedder()
     except RuntimeError as e:
