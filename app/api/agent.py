@@ -40,6 +40,7 @@ from app.agent.llm_limit import LLMCallBlockedError
 from app.agent.llm_log import start_llm_log
 from app.agent.notice_text import (
     ask_which_notice,
+    count_to_search,
     describe_passages,
     make_question,
     points_to_notice,
@@ -266,7 +267,8 @@ async def _answer_notice_text(
             return ask_which_notice(titles)
         title = titles[0]
     trace.start_tool("policy_search_notices")
-    run = await search_notice_text(make_question(text, intent, title), today_kst())
+    question = make_question(text, intent, title)
+    run = await search_notice_text(question, count_to_search(title), today_kst())
     trace.finish_tool(run, None)
     return describe_passages(run.result, title)
 

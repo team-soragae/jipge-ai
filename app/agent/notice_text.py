@@ -10,7 +10,8 @@ from typing import Any
 from app.agent.intent import Intent, SlotPath
 
 MAX_PASSAGES = 2  # 답변에 보여 주는 문단 수
-MAX_PASSAGE_CHARS = 400
+# 한 공고 안에서만 찾는 기능이 Tool에 없다. 최대로 받아서 그 공고의 문단만 고른다
+ONE_NOTICE_TOP_K = 10
 MAX_QUESTION_CHARS = 500  # Tool이 받는 길이
 # 앞에서 본 공고를 가리키는 말. 띄어쓰기 없이 적는다
 POINTING_WORDS = ("이공고", "그공고", "저공고", "해당공고", "이거", "그거", "이건")
@@ -64,6 +65,11 @@ def make_question(text: str, intent: Intent, title: str | None) -> str:
     return question[:MAX_QUESTION_CHARS]
 
 
+def count_to_search(title: str | None) -> int:
+    """Tool에 달라고 할 문단 수. 공고를 정하지 않았으면 보여 줄 만큼만 받는다."""
+    return MAX_PASSAGES if title is None else ONE_NOTICE_TOP_K
+
+
 def describe_passages(result: dict[str, Any], title: str | None) -> str:
     """찾은 문단을 비슷한 순서로 보여 준다. title이 있으면 그 공고의 문단만 쓴다.
 
@@ -99,7 +105,5 @@ def _describe_passage(passage: dict[str, Any]) -> str:
         place.append(f"{passage['page']}쪽")
     if passage["clause"]:
         place.append(passage["clause"])
-    content = passage["content"].strip()
-    if len(content) > MAX_PASSAGE_CHARS:
-        content = f"{content[:MAX_PASSAGE_CHARS].rstrip()}… (뒤 내용은 원문에서 확인해 주세요)"
-    return f"■ {', '.join(place)}\n{content}\n원문: {passage['url']}"
+    # 자르지 않는다. 표나 조건의 뒷부분이 사라진다. 문단은 적재할 때 이미 나눠 두었다
+    return f"■ {', '.join(place)}\n{passage['content'].strip()}\n원문: {passage['url']}"

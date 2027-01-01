@@ -49,7 +49,6 @@ MISSING_REASON_CODES = {
 # 저장하는 입력에서 빼는 묶음. 소득·자산 원값은 저장하지 않는다(공통 계약 7.4절)
 # 계약은 구간값 저장을 허용하지만 구간 기준이 아직 없어 묶음째 뺀다
 PRIVATE_GROUPS = {"income", "origin_household", "asset"}
-NOTICE_TEXT_TOP_K = 10  # 한 공고의 문단만 골라 쓰기도 해서 Tool이 주는 최대로 받는다
 NOTICE_TEXT_TIMEOUT_SECONDS = 20.0
 
 
@@ -111,7 +110,7 @@ async def run_tool(
     return ToolRun(result, to_jsonable_python(saved_input), called=not missing)
 
 
-async def search_notice_text(question: str, evaluation_date: date) -> ToolRun:
+async def search_notice_text(question: str, top_k: int, evaluation_date: date) -> ToolRun:
     """공고 자료에서 질문과 비슷한 문단을 찾는다. 대화 조건은 쓰지 않는다.
 
     Tool은 한도 초과(429)에 최대 165초까지 다시 시도한다. 턴 제한보다 길어 먼저 멈춘다.
@@ -120,7 +119,7 @@ async def search_notice_text(question: str, evaluation_date: date) -> ToolRun:
     tool_input = {
         "operation": "SEARCH_PASSAGES",
         "question": question,
-        "top_k": NOTICE_TEXT_TOP_K,
+        "top_k": top_k,
         "execution_context": {"evaluation_date": evaluation_date},
     }
     _check_input(tool.args_schema, tool_input)

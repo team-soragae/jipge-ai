@@ -1038,8 +1038,8 @@ async def test_notice_text_question_answers_without_card_or_result(
     questions = []
     title = "행복주택 모집공고"
 
-    async def fake_search(question: str, evaluation_date: Any) -> tool_runner.ToolRun:
-        questions.append(question)
+    async def fake_search(question: str, top_k: int, evaluation_date: Any) -> tool_runner.ToolRun:
+        questions.append((question, top_k))
         passage = {
             "notice_title": title,
             "source_title": title,
@@ -1061,7 +1061,7 @@ async def test_notice_text_question_answers_without_card_or_result(
 
     await run_message(turn, "이 공고 신청 자격 알려 줘")
 
-    assert questions == [f"{title} 이 공고 신청 자격 알려 줘"]
+    assert questions == [(f"{title} 이 공고 신청 자격 알려 줘", 10)]
     assert "만 19세 이상 39세 이하" in run_turn_calls["answer"][0]
     assert run_turn_calls["results"] == [[]]
     assert run_turn_calls["state"] == [SAVED_STATE]

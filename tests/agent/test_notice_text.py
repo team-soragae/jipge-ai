@@ -14,9 +14,9 @@ from app.agent.cards import build_notice_card
 from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.agent.notice_text import (
     GUIDE_NOTE,
-    MAX_PASSAGE_CHARS,
     NO_PASSAGE_TEXT,
     ask_which_notice,
+    count_to_search,
     describe_passages,
     make_question,
     points_to_notice,
@@ -140,11 +140,15 @@ def test_notice_comes_before_guide_page() -> None:
     assert answer.endswith(GUIDE_NOTE)
 
 
-def test_long_passage_is_cut_and_says_so() -> None:
-    answer = describe_passages(found(passage(content="가" * 800)), None)
-    assert "가" * MAX_PASSAGE_CHARS in answer
-    assert "가" * (MAX_PASSAGE_CHARS + 1) not in answer
-    assert "뒤 내용은 원문에서 확인해 주세요" in answer
+def test_long_passage_is_shown_whole() -> None:
+    assert "가" * 800 in describe_passages(found(passage(content="가" * 800)), None)
+
+
+def test_shows_two_passages_and_asks_more_only_for_one_notice() -> None:
+    answer = describe_passages(found(passage(), passage(), passage()), None)
+    assert answer.count("■") == 2
+    assert count_to_search(None) == 2
+    assert count_to_search("행복주택 공고") == 10
 
 
 class FakeSearchTool:
@@ -173,8 +177,9 @@ class FakeSearchTool:
 async def test_search_does_not_keep_question(monkeypatch) -> None:
     tool = FakeSearchTool()
     monkeypatch.setattr(tool_runner, "get_tool", lambda name: tool)
-    run = await search_notice_text("신청 자격은?", TODAY)
+    run = await search_notice_text("신청 자격은?", 2, TODAY)
     assert tool.inputs[0]["question"] == "신청 자격은?"
+    assert tool.inputs[0]["top_k"] == 2
     assert "question" not in run.saved_input
 
 
@@ -183,4 +188,4 @@ async def test_slow_search_stops_before_turn_limit(monkeypatch) -> None:
     monkeypatch.setattr(tool_runner, "get_tool", lambda name: FakeSearchTool(wait=5))
     monkeypatch.setattr(tool_runner, "NOTICE_TEXT_TIMEOUT_SECONDS", 0.01)
     with pytest.raises(TimeoutError):
-        await search_notice_text("신청 자격은?", TODAY)
+        await search_notice_text("신청 자격은?", 2, TODAY)
