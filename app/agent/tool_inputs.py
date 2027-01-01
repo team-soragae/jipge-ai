@@ -61,6 +61,25 @@ def _fill_single_insured(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def build_overrides(tool_input: dict[str, Any], supposed: dict[str, Any]) -> dict[str, Any]:
+    """policy_judge_eligibility의 overrides(가정값)를 만든다. tool_input은 원래 조건의 입력이다.
+
+    혼자 살고 본인만 건강보험에 들어 있으면 건강보험 기준 소득도 본인 소득이다. 함께 바꾸지 않으면
+    서울시 기준은 예전 소득으로 판정한다.
+    """
+    overrides = dict(supposed)
+    income = tool_input.get("income", {})
+    own_income = supposed.get("conditions.income.householdMonthlyKrw")
+    if (
+        own_income is not None
+        and tool_input.get("household", {}).get("size") == 1
+        and income.get("health_insurance_dependent") is False
+        and income.get("insured_household_size") == 1
+    ):
+        overrides["conditions.income.insuredHouseholdMonthlyKrw"] = own_income
+    return overrides
+
+
 # 지역추천 입력 이름과 state 경로 (docs/tools/housing_recommend_regions.md 4절)
 HOUSING_PATHS = {
     "work_address": "conditions.work.address",
