@@ -6,16 +6,18 @@
 import asyncio
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from functools import lru_cache
 from typing import Any
 
 from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.agent.intent import Intent, IntentLLM
+from app.agent.llm_limit import take_llm_call
 from app.agent.llm_log import classify_error, record_call
 from app.agent.prompts import INTENT_PROMPT
 from app.core.config import get_settings
@@ -27,17 +29,34 @@ INTENT_TIMEOUT_SECONDS = 10.0
 
 
 class IntentLLMSettings(BaseSettings):
-    """Agent 전용 키를 쓴다."""
+    """Agent 전용 키와 하루 호출 상한."""
 
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     google_api_key: SecretStr | None = Field(default=None, validation_alias="AGENT_GOOGLE_API_KEY")
+    # 외부 테스트 1단계 기준: 15명 × 하루 30회 + 여유. 0이면 LLM을 전혀 부르지 않는다
+    daily_call_limit: int = Field(default=500, ge=0, validation_alias="AGENT_LLM_DAILY_CALL_LIMIT")
+
+    @field_validator("daily_call_limit", mode="before")
+    @classmethod
+    def _empty_is_default(cls, value: object) -> object:
+        """compose가 값이 없으면 빈 글자를 넘긴다. 이때는 기본값을 쓴다."""
+        return cls.model_fields["daily_call_limit"].default if value == "" else value
 
 
-def make_intent_llm(model: Runnable[Any, Any], timeout_seconds: float) -> IntentLLM:
-    """모델을 "문장 → Intent" 함수로 감싼다. 실패하면 예외를 낸다. 토큰과 시간을 기록한다."""
+def make_intent_llm(
+    model: Runnable[Any, Any],
+    timeout_seconds: float,
+    before_call: Callable[[], Awaitable[None]] | None = None,
+) -> IntentLLM:
+    """모델을 "문장 → Intent" 함수로 감싼다. 실패하면 예외를 낸다. 토큰과 시간을 기록한다.
+
+    before_call은 모델을 부르기 직전에 실행한다. 여기서 예외가 나면 모델을 부르지 않는다.
+    """
 
     async def call(text: str) -> Intent:
+        if before_call:
+            await before_call()
         messages = [("system", INTENT_PROMPT), ("human", text)]
         usage = UsageMetadataCallbackHandler()  # 호출마다 새로 만든다. 다시 쓰면 토큰이 합쳐진다
         started = time.monotonic()
@@ -70,7 +89,8 @@ def make_intent_llm(model: Runnable[Any, Any], timeout_seconds: float) -> Intent
 @lru_cache
 def get_intent_llm() -> IntentLLM | None:
     """Gemini를 한 번만 만들어 다시 쓴다. 키가 없으면 None이고, 이때는 키워드로 분류한다."""
-    key = IntentLLMSettings().google_api_key
+    settings = IntentLLMSettings()
+    key = settings.google_api_key
     if not key:
         logger.warning("AGENT_GOOGLE_API_KEY가 없어 의도를 키워드로 분류한다")
         return None
@@ -79,10 +99,14 @@ def get_intent_llm() -> IntentLLM | None:
         api_key=key,
         thinking_level="minimal",
         timeout=INTENT_TIMEOUT_SECONDS,
-        max_retries=0,  # 다시 부르면 사용자가 더 기다린다. 바로 키워드로 넘어간다
+        # 다시 부르면 사용자가 더 기다린다. 바로 키워드로 넘어간다
+        # 재시도를 넣을 때는 하루 호출 상한에도 세어지는지 확인한다
+        max_retries=0,
     )
     return make_intent_llm(
-        model.with_structured_output(Intent, method="json_schema"), INTENT_TIMEOUT_SECONDS
+        model.with_structured_output(Intent, method="json_schema"),
+        INTENT_TIMEOUT_SECONDS,
+        before_call=lambda: take_llm_call(settings.daily_call_limit),
     )
 
 
