@@ -30,6 +30,11 @@ from app.domains.policy.schemas import PolicyId
 SOURCES_PATH = Path(__file__).with_name("sources.yaml")
 GUIDE_PREFIX = GUIDE_NOTICE_PREFIX
 GUIDE_TITLE_PREFIX = "[포털 안내] "
+# 안내 문서(GUIDE) 출처 문서명 머리말. 모두 "[... 안내] "꼴이라 Agent가 공고문과 구분할 수 있다
+GUIDE_TITLE_PREFIXES = {
+    NoticeProvider.SEOUL.value: GUIDE_TITLE_PREFIX,  # 서울주거포털
+    NoticeProvider.MOLIT.value: "[주택도시기금 안내] ",  # 주택도시기금 누리집 상품 안내
+}
 READABLE_SUFFIXES = (".pdf", ".md", ".hwpx")
 
 
@@ -136,13 +141,13 @@ def _opt_date(value: Any) -> date | None:
     return value if isinstance(value, date) else date.fromisoformat(str(value))
 
 
-def _source(raw: dict[str, Any], kind: SourceKind) -> SourceSpec:
+def _source(raw: dict[str, Any], guide_prefix: str | None) -> SourceSpec:
     preset = raw.get("headings", "markdown" if raw["file"].endswith(".md") else "generic_notice")
     if preset not in HEADING_PRESETS:
         raise ValueError(f"headings '{preset}'가 없다. 고를 수 있는 값: {sorted(HEADING_PRESETS)}")
     title = raw["source_title"]
-    if kind == SourceKind.GUIDE and not title.startswith(GUIDE_TITLE_PREFIX):
-        title = GUIDE_TITLE_PREFIX + title
+    if guide_prefix and not title.startswith(guide_prefix):
+        title = guide_prefix + title
     pages = raw.get("pages")
     return SourceSpec(
         file=raw["file"],
@@ -163,17 +168,25 @@ def _notice(raw: dict[str, Any]) -> NoticeSpec:
     policy_id = raw.get("policy_id")
     if policy_id is not None:
         policy_id = PolicyId(policy_id).value
+    provider = NoticeProvider(raw["provider"]).value
+    guide_prefix = None
+    if kind == SourceKind.GUIDE:
+        if provider not in GUIDE_TITLE_PREFIXES:
+            raise ValueError(
+                f"{notice_id}: 안내 문서 제공처는 {sorted(GUIDE_TITLE_PREFIXES)} 중 하나"
+            )
+        guide_prefix = GUIDE_TITLE_PREFIXES[provider]
     return NoticeSpec(
         notice_id=notice_id,
         policy_id=policy_id,
-        provider=NoticeProvider(raw["provider"]).value,
+        provider=provider,
         kind=kind,
         title=raw["title"],
         notice_date=_opt_date(raw["notice_date"]),  # type: ignore[arg-type]
         apply_start=_opt_date(raw.get("apply_start")),
         apply_end=_opt_date(raw.get("apply_end")),
         url=raw["url"],
-        sources=tuple(_source(s, kind) for s in raw["sources"]),
+        sources=tuple(_source(s, guide_prefix) for s in raw["sources"]),
         district=raw.get("district"),
     )
 

@@ -13,7 +13,7 @@ from app.domains.policy.batch.ingest_notices import (
     build_plan,
     chunk_rows,
 )
-from app.domains.policy.batch.sources import GUIDE_PREFIX, SourceKind
+from app.domains.policy.batch.sources import GUIDE_PREFIX, GUIDE_TITLE_PREFIXES, SourceKind
 from app.domains.policy.models import NoticeProvider
 from app.domains.policy.schemas import ApplicationStatus, PolicyId
 
@@ -35,7 +35,8 @@ def test_guides_have_no_apply_period_and_prefixed_id() -> None:
     for g in guides:
         assert g.notice_id.startswith(GUIDE_PREFIX)
         assert g.apply_start is None and g.apply_end is None
-        assert all(s.source_title.startswith("[포털 안내] ") for s in g.sources)
+        prefix = GUIDE_TITLE_PREFIXES[g.provider]
+        assert all(s.source_title.startswith(prefix) for s in g.sources)
 
 
 def test_notices_have_apply_period() -> None:

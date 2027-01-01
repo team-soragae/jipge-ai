@@ -7,6 +7,7 @@ import pytest
 
 from app.domains.policy.batch.sources import (
     GUIDE_TITLE_PREFIX,
+    GUIDE_TITLE_PREFIXES,
     HEADING_PRESETS,
     TOC_LINE,
     SourceKind,
@@ -51,6 +52,17 @@ def test_guide_gets_title_prefix_and_markdown_rules(tmp_path: Path) -> None:
     src = spec.sources[0]
     assert src.source_title == GUIDE_TITLE_PREFIX + "청년 안내"
     assert src.headings == HEADING_PRESETS["markdown"]
+
+
+def test_guide_title_prefix_follows_provider(tmp_path: Path) -> None:
+    (spec,) = load_sources(write_yaml(tmp_path, GUIDE_YAML.replace("SEOUL", "MOLIT")))
+    assert spec.sources[0].source_title == GUIDE_TITLE_PREFIXES["MOLIT"] + "청년 안내"
+    assert spec.sources[0].source_title.startswith("[주택도시기금 안내]")
+
+
+def test_guide_from_unknown_provider_is_rejected(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="안내 문서 제공처"):
+        load_sources(write_yaml(tmp_path, GUIDE_YAML.replace("SEOUL", "SH")))
 
 
 def test_guide_id_must_start_with_guide_prefix(tmp_path: Path) -> None:
