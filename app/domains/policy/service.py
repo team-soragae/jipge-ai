@@ -39,6 +39,10 @@ logger = logging.getLogger(__name__)
 
 # 명세 9·10절 reason code
 NO_PASSAGE_CODE = "POLICY_NO_SUPPORTING_PASSAGE"
+# 이 점수(1 - 코사인 거리) 미만 문단은 관련 없다고 보고 뺀다. 2027-01-01 측정(gemini-embedding-001):
+# 자료에 없는 질문 8개의 1위 점수 0.56~0.695, 관련 질문 20개의 1위 0.75~0.81.
+# 평가(Recall@5) 후 다시 정한다
+MIN_PASSAGE_SCORE = 0.70
 NO_ACTIVE_NOTICE_CODE = "POLICY_NO_ACTIVE_NOTICE"
 PREVIOUS_NOTICE_CODE = "POLICY_USING_PREVIOUS_NOTICE"
 
@@ -147,6 +151,7 @@ async def search_notice_passages(
         top_k=req.top_k,
         policy_ids=[p.value for p in req.policy_ids],
     )
+    relevant = [h for h in hits if h.score >= MIN_PASSAGE_SCORE]
     passages = [
         NoticePassage(
             chunk_id=str(h.chunk_id),
@@ -159,13 +164,15 @@ async def search_notice_passages(
             url=h.url,
             score=round(h.score, 4),
         )
-        for h in hits
+        for h in relevant
     ]
     logger.info(
-        "policy_search_notices operation=%s policy_filters=%d results=%d tokens=%s ms=%d",
+        "policy_search_notices operation=%s policy_filters=%d results=%d below_min=%d "
+        "tokens=%s ms=%d",
         req.operation.value,
         len(req.policy_ids),
         len(passages),
+        len(hits) - len(relevant),
         embedded.total_tokens,
         (perf_counter() - started) * 1000,
     )
