@@ -1,7 +1,7 @@
 """공고문 원문 문단 벡터 검색. (담당: 용현)
 
 질문 벡터와 `policy_notice_chunks.embedding`의 코사인 거리로 가까운 청크를 찾는다.
-- 거리 기준(threshold)은 두지 않는다. 평가(Recall@5) 결과를 보고 정한다.
+- 점수 기준(threshold)은 여기서 두지 않고 service의 MIN_PASSAGE_SCORE로 거른다.
 - 질문과 같은 임베딩 모델로 만든 청크만 찾는다. 모델이 다르면 벡터를 비교할 수 없다.
 - 청크가 수백 개일 때는 Postgres가 HNSW 대신 전체 비교(정확한 순서)를 고른다.
   수만 개로 늘면 HNSW 인덱스를 쓴다. 정책 필터와 HNSW를 같이 쓰면 결과가 top_k보다
