@@ -7,7 +7,12 @@ from typing import Any
 
 import pytest
 
-from app.agent.follow_up import ask_if_change, continue_region, follows_region_card
+from app.agent.follow_up import (
+    ask_if_change,
+    continue_region,
+    follows_region_card,
+    repeats_notice_card,
+)
 from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 
 REAL, WHAT_IF = Scope.CONDITIONS, Scope.WHAT_IF
@@ -90,3 +95,31 @@ def test_ask_if_change(text: str, task: TaskName | None, slot: SlotItem, asks: b
     assert (question is not None) == asks
     if question:
         assert "통근 20분 이내 조건으로 지역 추천해줘" in question
+
+
+def notice_card(count: int = 2, text: str = "공고 2건") -> dict[str, Any]:
+    return {
+        "type": "NoticeListCard",
+        "props": {"notices": [{}] * count},
+        "fallbackText": text,
+    }
+
+
+@pytest.mark.parametrize(
+    ("before", "card", "expected"),
+    [
+        ([notice_card()], notice_card(), True),
+        ([notice_card(text="공고 1건")], notice_card(), False),  # 다른 공고
+        ([notice_card(), {"type": REGION}], notice_card(), False),  # 바로 앞 카드가 아니다
+        ([], notice_card(), False),
+        # 공고가 없으면 "찾지 못했어요"라고 말해야 한다
+        ([notice_card(0)], notice_card(0), False),
+        # 요약에는 3건까지만 적는다. 더 많으면 같은지 알 수 없다
+        ([notice_card(4)], notice_card(4), False),
+    ],
+)
+def test_repeats_notice_card(
+    before: list[dict[str, Any]], card: dict[str, Any], expected: bool
+) -> None:
+    messages = [{"role": "ASSISTANT", "components": before}]
+    assert repeats_notice_card(messages, card) is expected

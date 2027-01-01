@@ -1,4 +1,4 @@
-"""앞 지역추천에 이어서 조건만 말한 문장 처리. (Part: 에이전트 / 담당: 소민)
+"""앞 카드에 이어서 한 말 처리. (Part: 에이전트 / 담당: 소민)
 
 의도 분석은 이번 문장만 본다. 그래서 추천 뒤에 "월세는 60만원!"이라고 하면 작업을 못 정한다.
 최근 대화의 마지막 카드가 지역추천이면 추천을 이어 간다. LLM을 더 부르지 않는다.
@@ -6,6 +6,7 @@
 
 from typing import Any
 
+from app.agent.cards import MAX_FALLBACK_NOTICES
 from app.agent.condition_text import describe_condition
 from app.agent.conditions import choose_changes, sounds_hypothetical
 from app.agent.intent import Intent, Scope, SlotPath, TaskName, classify_task, collect_slots
@@ -20,14 +21,39 @@ SEARCH_PATHS = (
 )
 
 
-def follows_region_card(recent_messages: list[dict[str, Any]] | None) -> bool:
-    """최근 대화(오래된 순)에서 마지막으로 보낸 카드가 지역추천인지 본다."""
-    types = [
-        component["type"]
+SAME_NOTICES_TEXT = (
+    "앞에서 보여 드린 공고와 같아요. 다른 구를 말씀해 주시면 그 구의 공고를 찾아볼게요."
+)
+
+
+def _last_card(recent_messages: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """최근 대화(오래된 순)에서 마지막으로 보낸 카드. 없으면 None."""
+    cards = [
+        component
         for message in recent_messages or []
         for component in message.get("components") or []
     ]
-    return bool(types) and types[-1] == "RegionRecommendationCard"
+    return cards[-1] if cards else None
+
+
+def follows_region_card(recent_messages: list[dict[str, Any]] | None) -> bool:
+    """마지막으로 보낸 카드가 지역추천인지 본다."""
+    last = _last_card(recent_messages)
+    return last is not None and last["type"] == "RegionRecommendationCard"
+
+
+def repeats_notice_card(recent_messages: list[dict[str, Any]] | None, card: dict[str, Any]) -> bool:
+    """ "비슷한 공고 더 찾아 줘"처럼 다시 찾았는데 바로 앞 카드와 같은 공고인지 본다.
+
+    최근 대화에는 카드의 요약 문장만 있어 그것을 비교한다. 요약에 다 적지 못할 만큼 공고가
+    많으면 같은지 알 수 없어 False다.
+    """
+    last = _last_card(recent_messages)
+    if last is None or card["type"] != "NoticeListCard" or last["type"] != card["type"]:
+        return False
+    if not 0 < len(card["props"]["notices"]) <= MAX_FALLBACK_NOTICES:
+        return False
+    return last.get("fallbackText") == card["fallbackText"]
 
 
 def continue_region(intent: Intent) -> Intent:

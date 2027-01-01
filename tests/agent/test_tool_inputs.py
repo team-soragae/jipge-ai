@@ -16,6 +16,7 @@ from app.agent.tool_inputs import (
     HOUSING_PATHS,
     POLICY_GROUPS,
     build_housing_input,
+    build_notice_input,
     build_policy_input,
     find_missing_housing,
 )
@@ -214,3 +215,26 @@ def test_find_missing_housing_with_nothing() -> None:
         "conditions.budget.depositMaxKrw",
         "conditions.housing.rentTypes",
     ]
+
+
+@pytest.mark.parametrize(
+    ("conditions", "codes"),
+    [
+        ({"region": {"sigunguCodes": ["11500"]}}, ["11500"]),
+        ({"region": {"sigunguCodes": ["11500", "11440"]}}, ["11500", "11440"]),
+        ({}, []),  # 구를 말하지 않으면 서울 전체
+        ({"region": None}, []),
+        ({"region": {"sigunguCodes": None}}, []),
+    ],
+)
+def test_notice_input(conditions: dict[str, Any], codes: list[str]) -> None:
+    """말한 구를 넘기고, 말하지 않았으면 빈 목록을 넘긴다. 실제 Tool이 받는 모양이어야 한다."""
+    tool_input, assumptions = build_notice_input(conditions, TODAY)
+
+    assert tool_input == {
+        "operation": "LIST_NOTICES",
+        "district_codes": codes,
+        "execution_context": {"evaluation_date": TODAY},
+    }
+    assert assumptions == []
+    get_tool("policy_search_notices").args_schema(**tool_input)

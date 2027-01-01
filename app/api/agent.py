@@ -17,14 +17,21 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from ulid import ULID
 
-from app.agent.cards import build_policy_card, build_region_card
+from app.agent.cards import build_notice_card, build_policy_card, build_region_card
 from app.agent.condition_text import add_condition_text, describe_start
-from app.agent.conditions import apply_start_conditions, drop_conditions, update_state
+from app.agent.conditions import (
+    apply_start_conditions,
+    conditions_for_tool,
+    drop_conditions,
+    update_state,
+)
 from app.agent.follow_up import (
+    SAME_NOTICES_TEXT,
     ask_if_change,
     continue_region,
     explain_unused_rent,
     follows_region_card,
+    repeats_notice_card,
 )
 from app.agent.intent import TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm, require_intent_key_in_prod
@@ -96,6 +103,7 @@ class CreateTurnResponse(CamelModel):
 TASK_HANDLERS: dict[TaskName, tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
     TaskName.RECOMMEND_REGIONS: ("housing_recommend_regions", build_region_card),
     TaskName.JUDGE_ELIGIBILITY: ("policy_judge_eligibility", build_policy_card),
+    TaskName.FIND_NOTICES: ("policy_search_notices", build_notice_card),
 }
 
 # 완료·실패 보고 results[].tool에 넣는 저장 이름. Tool 함수 이름과 다르다
@@ -103,6 +111,7 @@ TASK_HANDLERS: dict[TaskName, tuple[str, Callable[[dict[str, Any]], dict[str, An
 RESULT_TOOL_NAMES: dict[str, str] = {
     "housing_recommend_regions": "recommend_regions",
     "policy_judge_eligibility": "judge_eligibility",
+    "policy_search_notices": "search_notices",
 }
 # AI 작업(의도 추출 → Tool → 카드 → 문장)에 쓸 수 있는 시간(NFR-015, D-37)
 TURN_TIMEOUT_SECONDS = 120.0
@@ -112,8 +121,12 @@ AI_FAILED_ERROR = ("AI_FAILED", "답변을 가져오지 못했습니다. 잠시 
 # 하루 LLM 호출 상한에 걸렸을 때. 따로 정한 코드가 없어 "LLM 응답 없음"과 같은 코드를 쓴다
 UNAVAILABLE_ERROR = (UpstreamUnavailableError.code, UpstreamUnavailableError.message)
 UNSUPPORTED_TEXT = (
-    "지금은 지역 추천과 지원정책 자격 확인을 도와드릴 수 있어요. "
+    "지금은 지역 추천, 지원정책 자격 확인, 공고 찾기를 도와드릴 수 있어요. "
     "등기부 위험분석은 위험분석 탭에서 등기부를 올리면 할 수 있어요."
+)
+# 공고 내용 질문(SEARCH_NOTICE_TEXT)은 아직 연결하지 않았다. 연결하면 지운다
+NOTICE_TEXT_GUIDE = (
+    "공고에 적힌 내용은 아직 답해 드리지 못해요. 공고 카드에서 제목을 누르면 원문을 볼 수 있어요."
 )
 
 
@@ -168,14 +181,16 @@ async def _answer_message(
     # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
     state = update_state(saved_state, text, intent)
     handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
-    if handler is None:
+    if intent.task == TaskName.SEARCH_NOTICE_TEXT:
+        answer = NOTICE_TEXT_GUIDE
+    elif handler is None:
         answer = UNSUPPORTED_TEXT
     else:
         tool_name, build_card = handler
         run = None
         trace.start_tool(tool_name)
         try:
-            run = await run_tool(tool_name, state.get("conditions") or {}, today_kst())
+            run = await run_tool(tool_name, conditions_for_tool(state, intent), today_kst())
         except JipgeError as error:
             # 조건을 고치면 되는 오류는 안내하고 정상으로 끝낸다. 나머지는 턴 실패다
             trace.fail_tool(error)
@@ -198,7 +213,9 @@ async def _answer_message(
                     "output": run.result,
                 }
             )
-            answer = describe_result(tool_name, run.result)
+            answer = describe_result(tool_name, run.result, run.saved_input)
+            if repeats_notice_card(turn.get("recentMessages"), component):
+                answer = SAME_NOTICES_TEXT
             pending = None
         elif run:
             trace.finish_tool(run, None)

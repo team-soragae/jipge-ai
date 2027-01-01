@@ -8,6 +8,7 @@ LLM을 쓰지 않고 코드가 고른다. 결과가 없거나 실패했으면 �
 from typing import Any
 
 from app.agent.cards import FIELD_LABELS, describe_relax
+from app.agent.condition_text import SIGUNGU_NAMES
 from app.core.exceptions import JipgeError
 
 # 지역추천 조건을 물을 때 쓰는 이름
@@ -48,10 +49,14 @@ RESULT_TEXTS = {
 }
 
 
-def describe_result(tool_name: str, result: dict[str, Any]) -> str:
-    """Tool을 부른 결과에 맞는 문장을 고른다."""
+def describe_result(
+    tool_name: str, result: dict[str, Any], tool_input: dict[str, Any] | None = None
+) -> str:
+    """Tool을 부른 결과에 맞는 문장을 고른다. tool_input은 공고 찾기에서만 쓴다."""
     status = result["status"]
-    if (tool_name, status) == ("housing_recommend_regions", "NO_RESULT"):
+    if tool_name == "policy_search_notices":
+        answer = _describe_notices(result["data"]["notices"], (tool_input or {})["district_codes"])
+    elif (tool_name, status) == ("housing_recommend_regions", "NO_RESULT"):
         # 카드는 "아래 답변의 제안을 참고해 주세요"라고만 적는다. 제안은 답변에 있어야 보인다
         suggestions = describe_relax(result["data"]["relax_suggestions"])
         if suggestions:
@@ -61,6 +66,34 @@ def describe_result(tool_name: str, result: dict[str, Any]) -> str:
     else:
         answer = RESULT_TEXTS[tool_name, status]
     return answer
+
+
+def _describe_notices(notices: list[dict[str, Any]], asked_codes: list[str]) -> str:
+    """공고 목록에 맞는 문장. 이전 공고를 지금 모집 중인 것처럼 말하지 않는다(D-31).
+
+    Tool은 구를 말해도 서울 전체 공고를 함께 준다. 말한 구의 공고가 있는지는 여기서 확인한다.
+    """
+    if not notices:
+        return "공고를 찾지 못했어요."
+    current = [notice for notice in notices if not notice["is_previous"]]
+    if not current:
+        return (
+            "지금 모집 중이거나 곧 시작하는 공고가 없어요. "
+            "카드에서 최근 공고와 다음 모집 예상 시기를 확인해 보세요."
+        )
+    if not asked_codes:
+        return (
+            "서울 전체에서 공고를 찾았어요. 카드에서 접수 기간을 확인해 보세요.\n"
+            "'강서구 공고 찾아줘'처럼 구를 말하면 그 구의 공고도 찾아볼게요."
+        )
+    found = {notice["sigungu_code"] for notice in current}
+    empty = [SIGUNGU_NAMES[code] for code in asked_codes if code not in found]
+    if empty:
+        return (
+            f"지금 {'·'.join(empty)}만 따로 모집하는 공고는 없어요. "
+            "카드에서 다른 공고의 지역과 접수 기간을 확인해 보세요."
+        )
+    return "공고를 찾았어요. 카드에서 지역과 접수 기간을 확인해 보세요."
 
 
 def ask_missing(missing_fields: list[dict[str, Any]], *, in_chat: bool = True) -> str:

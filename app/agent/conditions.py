@@ -29,6 +29,18 @@ HYPOTHETICAL_WORDS = (
 TASKS_SAVING_CONDITIONS = (TaskName.RECOMMEND_REGIONS, TaskName.JUDGE_ELIGIBILITY)
 
 
+def conditions_for_tool(state: dict[str, Any], intent: Intent) -> dict[str, Any]:
+    """Tool 입력을 만들 조건. 보통은 저장된 조건이고, 공고 찾기만 이번 문장에서 말한 구를 쓴다.
+
+    공고 찾기는 조건을 저장하지 않는다. 저장된 구를 쓰면 사용자가 모르는 사이에 그 구로 좁혀진다.
+    """
+    if intent.task != TaskName.FIND_NOTICES:
+        return state.get("conditions") or {}
+    path = SlotPath.REGION_SIGUNGUCODES
+    codes = collect_slots(intent.slots, Scope.CONDITIONS).get(path)
+    return merge_conditions({}, {path: codes}) if codes else {}
+
+
 def sounds_hypothetical(text: str) -> bool:
     """문장에 가정하는 말이 있는지 본다."""
     normalized = text.replace(" ", "")

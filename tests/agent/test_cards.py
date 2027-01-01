@@ -11,7 +11,14 @@ from typing import Any
 
 import pytest
 
-from app.agent.cards import FIELD_LABELS, _krw_label, build_policy_card, build_region_card
+from app.agent.cards import (
+    FIELD_LABELS,
+    _krw_label,
+    build_notice_card,
+    build_policy_card,
+    build_region_card,
+)
+from app.domains.policy.schemas import Notice
 from app.tools.mock_results import load_mock_result
 
 
@@ -272,3 +279,79 @@ def test_every_policy_condition_has_korean_label() -> None:
     spec = Path(__file__).parents[2] / "docs/tools/policy_judge_eligibility.md"
     paths = set(re.findall(r"\| `(conditions\.\w+\.\w+)` \|", spec.read_text("utf-8")))
     assert paths == set(FIELD_LABELS)
+
+
+def notice_result(*changes: dict[str, Any]) -> dict[str, Any]:
+    """공고 목록 결과. 실제 Tool의 Notice 모델로 만들어 필드 이름이 바뀌면 테스트가 깨진다."""
+    base = {
+        "notice_id": "notice_1",
+        "policy_id": None,
+        "provider": "SH",
+        "title": "행복주택 모집공고",
+        "district": "강서구",
+        "sigungu_code": "11500",
+        "notice_date": "2026-12-23",
+        "apply_start": "2027-01-11",
+        "apply_end": "2027-01-13",
+        "apply_status": "UPCOMING",
+        "is_previous": False,
+        "expected_next_month": None,
+        "url": "https://example.com/notice/1",
+    }
+    notices = [Notice(**(base | change)).model_dump(mode="json") for change in changes]
+    return {
+        "data": {"notices": notices, "passages": []},
+        "basis": {"evaluation_date": "2027-01-01"},
+    }
+
+
+def test_notice_card_keeps_tool_values() -> None:
+    card = build_notice_card(notice_result({}))
+
+    assert (card["type"], card["schemaVersion"]) == ("NoticeListCard", 1)
+    assert card["props"] == {
+        "notices": [
+            {
+                "noticeId": "notice_1",
+                "policyId": None,
+                "title": "행복주택 모집공고",
+                "sigunguCode": "11500",
+                "applyStartDate": "2027-01-11",
+                "applyEndDate": "2027-01-13",
+                "status": "UPCOMING",
+                "isPrevious": False,
+                "nextExpectedText": None,
+                "url": "https://example.com/notice/1",
+            }
+        ],
+        "evaluationDate": "2027-01-01",
+    }
+    assert card["fallbackText"] == (
+        "공고 1건: 행복주택 모집공고(강서구, 접수 예정, 2027-01-11~2027-01-13)"
+    )
+
+
+def test_notice_card_marks_previous_notice() -> None:
+    """이전 공고를 지금 모집 중인 것처럼 보여 주지 않는다(D-31)."""
+    previous = {"apply_status": "CLOSED", "is_previous": True, "expected_next_month": "2027-05"}
+    seoul = {"district": None, "sigungu_code": None, "apply_start": None, "apply_end": None}
+    card = build_notice_card(notice_result(previous | seoul))
+
+    notice = card["props"]["notices"][0]
+    assert (notice["isPrevious"], notice["nextExpectedText"]) == (True, "2027년 5월")
+    assert card["fallbackText"] == ("공고 1건: 행복주택 모집공고(서울 전체, 접수 마감, 이전 공고)")
+
+
+def test_notice_card_without_notices() -> None:
+    card = build_notice_card(notice_result())
+
+    assert card["props"]["notices"] == []
+    assert card["fallbackText"] == "조건에 맞는 공고를 찾지 못했어요."
+
+
+def test_notice_fallback_stays_within_limit() -> None:
+    """공고명이 길고 많아도 500자를 넘지 않는다. 카드에는 모두 넣는다."""
+    card = build_notice_card(notice_result(*[{"title": "가" * 200}] * 10))
+
+    assert len(card["props"]["notices"]) == 10
+    assert len(card["fallbackText"]) <= 500
