@@ -14,6 +14,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.agent.llm_limit import LLMCallBlockedError
+from app.core.config import get_settings
 from app.core.llm_log import classify_error, record_fallback
 
 logger = logging.getLogger(__name__)
@@ -249,7 +250,7 @@ async def extract_intent(text: str, llm: IntentLLM | None) -> Intent:
     하루 호출 상한에 걸리면 LLMCallBlockedError를 그대로 올린다. 턴이 실패로 끝난다.
     """
     if llm is None:
-        record_fallback("NO_KEY")
+        record_fallback("NO_KEY" if get_settings().llm_on else "LLM_OFF")
         return Intent(task=classify_task(text), slots=[])
     try:
         return await llm(text)

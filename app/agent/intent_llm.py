@@ -90,7 +90,10 @@ def make_intent_llm(
 
 @lru_cache
 def get_intent_llm() -> IntentLLM | None:
-    """Gemini를 한 번만 만들어 다시 쓴다. 키가 없으면 None이고, 이때는 키워드로 분류한다."""
+    """Gemini를 한 번만 만들어 다시 쓴다. 스위치가 꺼졌거나 키가 없으면 None(키워드로 분류)."""
+    if not get_settings().llm_on:
+        logger.info("LLM 스위치가 꺼져 있어 의도를 키워드로 분류한다")
+        return None
     settings = IntentLLMSettings()
     key = settings.google_api_key
     if not key:

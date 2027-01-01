@@ -24,7 +24,8 @@ logger = logging.getLogger(__name__)
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
-    logger.info("%s started (env=%s)", settings.app_name, settings.app_env)
+    llm = "ON" if settings.llm_on else "OFF"
+    logger.info("%s started (env=%s, llm=%s)", settings.app_name, settings.app_env, llm)
     yield
     await dispose_engine()
     await close_valkey()

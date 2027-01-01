@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 
+from app.core.config import get_settings
 from app.core.llm_log import classify_error, classify_status, record_call
 from app.domains.contract.config import get_contract_settings
 from app.domains.contract.models import EMBEDDING_DIM, EMBEDDING_MODEL
@@ -50,6 +51,8 @@ async def embed_query(question: str, *, client: httpx.AsyncClient) -> list[float
 
     사용량을 턴 trace에 남긴다(ai #69). 질문 원문은 넘기지 않는다.
     """
+    if not get_settings().llm_on:
+        raise EmbeddingError("LLM 스위치가 꺼져 있어 질문을 임베딩하지 않습니다.")
     key = _api_key()  # 키가 없으면 API를 부르지 않으므로 기록하지 않는다
     started = time.monotonic()
     tokens = error_type = None
