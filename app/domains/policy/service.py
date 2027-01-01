@@ -172,7 +172,7 @@ async def search_notice_passages(
         top_k=req.top_k,
         policy_ids=[p.value for p in req.policy_ids],
     )
-    # 점수로 거르기 전 결과를 남긴다. 걸러진 질문의 점수도 있어야 MIN_PASSAGE_SCORE를 다시 정할 수 있다
+    # 점수로 거르기 전 결과를 남긴다. 걸러진 점수도 있어야 MIN_PASSAGE_SCORE를 다시 정할 수 있다
     record_search(
         domain="policy",
         operation="search_notices",
