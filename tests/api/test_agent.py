@@ -3,6 +3,7 @@
 실행(jipge-ai 폴더에서): uv run pytest tests/api/test_agent.py -v
 """
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -186,6 +187,101 @@ async def test_run_turn_reports_fail_with_turn_token(run_turn_calls, monkeypatch
 
     assert run_turn_calls["fail"] == [("t_1", "turn-token")]
     assert run_turn_calls["events"][-1][0] == "error"
+
+
+# ---------------------------------------------------------------------------
+# 120초 제한 (Refs #32)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def failures(run_turn_calls, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Spring에 보낸 실패 보고 본문을 모은다."""
+    reports: list[dict[str, Any]] = []
+
+    async def fake_fail(turn_id: str, turn_token: str, report: dict[str, Any]) -> None:
+        reports.append(report)
+
+    monkeypatch.setattr(agent.spring, "fail_turn", fake_fail)
+    return reports
+
+
+@pytest.mark.anyio
+async def test_run_turn_stops_after_time_limit(run_turn_calls, failures, monkeypatch) -> None:
+    """제한을 넘으면 멈추고 TIMEOUT으로 끝낸다. 이미 보낸 카드와 결과는 실패 보고에 남긴다."""
+    monkeypatch.setattr(agent, "TURN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(agent, "TOKEN_DELAY_SECONDS", 60)  # 카드를 보낸 뒤 문장에서 멈추게 한다
+
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천해줘")
+
+    [card] = [data for event, data in run_turn_calls["events"] if event == "card"]
+    [report] = failures
+    event, error = run_turn_calls["events"][-1]
+    assert (event, error["code"], error["retryable"]) == ("error", "TIMEOUT", True)
+    assert error["partial"] is True  # 카드가 저장됐다
+    assert error["detail"] == "처리 시간이 길어져 작업을 멈췄어요. 다시 시도해주세요."
+    assert report["code"] == "TIMEOUT"
+    assert [c["resultId"] for c in report["components"]] == [card["resultId"]]
+    assert [r["resultId"] for r in report["results"]] == [card["resultId"]]
+    assert run_turn_calls["complete"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "text, report_works",
+    [("동네 추천해줘", False), ("안녕", True)],
+    ids=["카드를-저장하지-못함", "카드가-없음"],
+)
+async def test_partial_is_false_when_no_card_is_saved(
+    run_turn_calls, monkeypatch, text: str, report_works: bool
+) -> None:
+    """partial은 카드를 보냈는지가 아니라 저장됐는지다. 보고가 실패하면 카드를 보냈어도 false다."""
+
+    async def broken(*args: Any) -> dict[str, Any]:
+        raise RuntimeError("Spring 장애")
+
+    monkeypatch.setattr(agent.spring, "complete_turn", broken)
+    if not report_works:
+        monkeypatch.setattr(agent.spring, "fail_turn", broken)
+
+    await run_message({**TURN, "state": READY_STATE}, text)
+
+    cards = [event for event, _ in run_turn_calls["events"] if event == "card"]
+    event, error = run_turn_calls["events"][-1]
+    assert len(cards) == (0 if report_works else 1)
+    assert (event, error["partial"]) == ("error", False)
+
+
+@pytest.mark.anyio
+async def test_time_limit_excludes_completion_report(run_turn_calls, monkeypatch) -> None:
+    """완료 보고가 늦어도 끊지 않는다. 저장된 답변에 오류를 보여 주지 않기 위해서다."""
+
+    async def slow_complete(*args: Any) -> dict[str, Any]:
+        await asyncio.sleep(0.3)
+        return {"assistantMessageId": "m_1", "stateVersion": 4}
+
+    monkeypatch.setattr(agent, "TURN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(agent.spring, "complete_turn", slow_complete)
+
+    await run_message(TURN, "안녕")
+
+    assert run_turn_calls["events"][-1][0] == "done"
+    assert run_turn_calls["fail"] == []
+
+
+@pytest.mark.anyio
+async def test_other_timeout_is_not_reported_as_time_limit(
+    run_turn_calls, failures, monkeypatch
+) -> None:
+    """Spring 응답이 늦은 것 같은 다른 시간 초과는 AI_FAILED다."""
+
+    async def timed_out(*args: Any) -> dict[str, Any]:
+        raise TimeoutError
+
+    monkeypatch.setattr(agent.spring, "complete_turn", timed_out)
+
+    await run_message(TURN, "안녕")
+
+    assert [report["code"] for report in failures] == ["AI_FAILED"]
+    assert run_turn_calls["events"][-1][1]["code"] == "AI_FAILED"
 
 
 # ---------------------------------------------------------------------------
