@@ -158,7 +158,7 @@ async def test_question_embedded_as_query_and_passed_to_search(fake_search) -> N
 @pytest.mark.anyio
 async def test_passages_keep_source_and_order(fake_search) -> None:
     _, hits = fake_search
-    hits += [_hit(11, 0.2), _hit(5, 0.35, page=None, clause=None)]
+    hits += [_hit(11, 0.2), _hit(5, 0.25, page=None, clause=None)]
 
     result = await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
 
@@ -184,6 +184,22 @@ async def test_no_passage_returns_no_result(fake_search) -> None:
     assert result.status is ToolResultStatus.NO_RESULT
     assert result.data is not None
     assert result.data.passages == []
+    assert [w.code for w in result.warnings] == ["POLICY_NO_SUPPORTING_PASSAGE"]
+
+
+@pytest.mark.anyio
+async def test_passages_below_min_score_are_dropped(fake_search) -> None:
+    """자료에 없는 질문이면 가장 비슷한 문단도 점수가 낮다. 기준 미만은 빼고 NO_RESULT."""
+    _, hits = fake_search
+    hits += [_hit(11, 0.29), _hit(5, 0.31)]  # 점수 0.71, 0.69
+
+    result = await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    assert [p.chunk_id for p in result.data.passages] == ["11"]
+
+    hits[:] = [_hit(5, 0.31)]
+    result = await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+    assert result.status is ToolResultStatus.NO_RESULT
     assert [w.code for w in result.warnings] == ["POLICY_NO_SUPPORTING_PASSAGE"]
 
 
@@ -222,6 +238,20 @@ async def test_usage_and_quality_are_recorded_without_text(fake_search) -> None:
     assert found["sourceIds"] == ["MOLIT_YOUTH_MONTHLY_RENT_2026", "SH_2026"]
     assert QUESTION not in str(log)
     assert all(hit.content not in str(log) and hit.source_title not in str(log) for hit in hits)
+
+
+@pytest.mark.anyio
+async def test_filtered_passages_are_still_recorded(fake_search) -> None:
+    """점수가 낮아 답변에서 뺀 문단도 검색 품질에는 남는다."""
+    _, hits = fake_search
+    hits += [_hit(11, 0.4), _hit(5, 0.5)]
+    log = start_llm_log()
+
+    result = await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    assert result.status is ToolResultStatus.NO_RESULT
+    [found] = log.searches
+    assert (found["count"], found["topScore"]) == (2, 0.6)
 
 
 @pytest.mark.anyio

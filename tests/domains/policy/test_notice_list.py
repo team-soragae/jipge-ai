@@ -86,6 +86,27 @@ def test_max_three_per_district_by_deadline() -> None:
     assert outcome.notices[0].sigungu_code == MAPO
 
 
+def test_youth_policy_notices_come_before_deadline_order() -> None:
+    """판정 대상 청년 정책 공고는 마감이 늦어도 먼저 보여 준다 (ai #54 후속)."""
+    rows = [
+        row("soon", apply_end=date(2027, 1, 2)),
+        row("soon2", apply_end=date(2027, 1, 3)),
+        row("soon3", apply_end=date(2027, 1, 4)),
+        row("youth_late", policy_id="YOUTH_SAFE_HOUSING", apply_end=date(2027, 1, 27)),
+        row("youth_mid", policy_id="SH_YOUTH_PURCHASE_RENTAL", apply_end=date(2027, 1, 20)),
+    ]
+    outcome = build_notice_list(rows, ["마포구"], TODAY)
+    assert ids(outcome) == ["youth_mid", "youth_late", "soon"]
+
+
+def test_citywide_group_shows_up_to_five() -> None:
+    rows = [row(f"city{i}", district=None, apply_end=date(2027, 1, 2 + i)) for i in range(7)] + [
+        row(f"mapo{i}", apply_end=date(2027, 1, 2 + i)) for i in range(5)
+    ]
+    outcome = build_notice_list(rows, ["마포구"], TODAY)
+    assert ids(outcome) == ["mapo0", "mapo1", "mapo2", "city0", "city1", "city2", "city3", "city4"]
+
+
 def test_upcoming_within_30_days_only() -> None:
     rows = [
         row("in30", apply_start=date(2027, 1, 29), apply_end=date(2027, 2, 10)),
