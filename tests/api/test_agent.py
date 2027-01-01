@@ -508,7 +508,91 @@ async def test_run_turn_asks_when_condition_is_missing(run_turn_calls, monkeypat
     assert "보증금 상한" in answer and "직장 위치" in answer
     assert "최대 통근 시간" not in answer  # 이미 말한 것은 다시 묻지 않는다
     assert "찾았어요" not in answer
-    assert run_turn_calls["state"] == [{"conditions": {"commute": {"maxMinutes": 50}}}]
+    [state] = run_turn_calls["state"]
+    assert state["conditions"] == {"commute": {"maxMinutes": 50}}
+    assert state["pendingQuestion"]["task"] == "RECOMMEND_REGIONS"
+    assert "conditions.work.address" in state["pendingQuestion"]["paths"]
+    assert "conditions.commute.maxMinutes" not in state["pendingQuestion"]["paths"]
+
+
+# ---------------------------------------------------------------------------
+# 부족한 조건에 답하면 이어서 추천하기 (Refs #29, REQ-013)
+# ---------------------------------------------------------------------------
+def say(path: SlotPath, value: str, unit: Unit = Unit.NONE) -> SlotItem:
+    return SlotItem(scope=Scope.CONDITIONS, path=path, value=value, unit=unit, period=Period.NONE)
+
+
+WORK = say(SlotPath.WORK_ADDRESS, "강남역")
+COMMUTE = say(SlotPath.COMMUTE_MAXMINUTES, "30", Unit.MINUTES)
+DEPOSIT = say(SlotPath.BUDGET_DEPOSITMAXKRW, "1000", Unit.MANWON)
+RENT = say(SlotPath.BUDGET_MONTHLYRENTMAXKRW, "50", Unit.MANWON)
+
+
+@pytest.fixture
+def chat(run_turn_calls, monkeypatch):
+    """한 턴을 실행하고 저장한 state를 돌려준다. 다음 턴에 그대로 넘겨 대화를 잇는다."""
+
+    async def send(state: dict[str, Any], task: TaskName | None, *slots: SlotItem) -> dict:
+        async def llm(text: str) -> Intent:
+            return Intent(task=task, slots=list(slots))
+
+        monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+        await run_message({**TURN, "state": state}, "테스트 문장")
+        return run_turn_calls["state"][-1]
+
+    return send
+
+
+@pytest.mark.anyio
+async def test_answering_missing_conditions_resumes_recommendation(run_turn_calls, chat) -> None:
+    """예시 질문 → 조건을 나눠서 답함 → 추천 카드. 추천이 끝나면 질문을 비운다."""
+    state = await chat({}, TaskName.RECOMMEND_REGIONS, WORK)
+    state = await chat(state, None, COMMUTE)
+    assert run_turn_calls["tool_inputs"] == []  # 아직 보증금과 거래 유형이 없다
+    assert "conditions.commute.maxMinutes" not in state["pendingQuestion"]["paths"]
+
+    state = await chat(state, None, DEPOSIT, RENT)
+
+    [tool_input] = run_turn_calls["tool_inputs"]
+    assert tool_input["work_address"] == "강남역"
+    assert tool_input["max_commute_minutes"] == 30
+    assert tool_input["max_deposit_krw"] == 10_000_000
+    assert tool_input["max_monthly_rent_krw"] == 500_000
+    assert [d["type"] for e, d in run_turn_calls["events"] if e == "card"] == [REGION_CARD]
+    assert state["pendingQuestion"] is None
+
+
+@pytest.mark.anyio
+async def test_unrelated_message_keeps_pending_question(run_turn_calls, chat) -> None:
+    """작업도 답도 아닌 말이면 질문을 남겨 둔다. 그다음에 답해도 이어진다."""
+    asked = await chat({}, TaskName.RECOMMEND_REGIONS, WORK)
+
+    assert await chat(asked, None) == asked
+    assert run_turn_calls["answer"][-1] == UNSUPPORTED_TEXT
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("task", [TaskName.JUDGE_ELIGIBILITY, TaskName.ASK_RISK_REPORT])
+async def test_other_task_clears_pending_question(chat, task: TaskName) -> None:
+    """다른 작업을 말하면 비운다. 답할 수 없는 작업이어도 같다."""
+    asked = await chat({}, TaskName.RECOMMEND_REGIONS, WORK)
+
+    assert (await chat(asked, task))["pendingQuestion"] is None
+
+
+@pytest.mark.anyio
+async def test_rejected_answer_keeps_pending_question(run_turn_calls, chat) -> None:
+    """물어본 조건에 범위를 벗어난 값을 답하면 질문을 남긴다. 고쳐 말하면 이어진다."""
+    asked = await chat({}, TaskName.RECOMMEND_REGIONS, WORK, DEPOSIT, RENT)
+    too_long = say(SlotPath.COMMUTE_MAXMINUTES, "200", Unit.MINUTES)
+
+    rejected = await chat(asked, None, too_long)
+    assert rejected == asked
+    assert "10분에서 120분" in run_turn_calls["answer"][-1]
+
+    done = await chat(rejected, None, COMMUTE)
+    assert len(run_turn_calls["tool_inputs"]) == 1
+    assert done["pendingQuestion"] is None
 
 
 @pytest.mark.anyio
