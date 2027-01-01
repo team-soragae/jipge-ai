@@ -92,3 +92,31 @@ def test_assumed_rent_type_is_not_in_text(status: str) -> None:
     assumed = [{"reason_code": "ADAPTER_DERIVED_MONTHLY_RENT"}]
     text = describe_result(HOUSING, {**result(status), "assumptions": assumed})
     assert text == describe_result(HOUSING, result(status))
+
+
+def notice(code: str | None, *, previous: bool = False) -> dict[str, Any]:
+    return {"sigungu_code": code, "is_previous": previous}
+
+
+@pytest.mark.parametrize(
+    ("notices", "asked", "expected"),
+    [
+        ([], ["11500"], "공고를 찾지 못했어요"),
+        ([notice(None)], [], "서울 전체에서 공고를 찾았어요"),
+        ([notice("11500")], ["11500"], "공고를 찾았어요"),
+        # 말한 구에는 없고 서울 전체 공고만 있다
+        ([notice(None)], ["11500"], "지금 강서구만 따로 모집하는 공고는 없어요"),
+        ([notice("11500", previous=True), notice(None)], ["11500"], "강서구만 따로"),
+        ([notice("11440")], ["11500", "11440"], "강서구만 따로"),
+        # 이전 공고뿐이다
+        ([notice("11500", previous=True)], ["11500"], "곧 시작하는 공고가 없어요"),
+        ([notice(None, previous=True)], [], "곧 시작하는 공고가 없어요"),
+    ],
+)
+def test_notice_text(notices: list[dict[str, Any]], asked: list[str], expected: str) -> None:
+    """이전 공고뿐이거나 말한 구에 없으면 찾았다고 말하지 않는다."""
+    tool_result = {"status": "OK" if notices else "NO_RESULT", "data": {"notices": notices}}
+    text = describe_result("policy_search_notices", tool_result, {"district_codes": asked})
+    assert expected in text
+    if "찾았어요" not in expected:
+        assert "찾았어요" not in text

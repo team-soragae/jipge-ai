@@ -938,3 +938,51 @@ def test_turn_is_failed_when_events_cannot_start(
 
     assert (response.status_code, response.json()["code"]) == (503, "UPSTREAM_UNAVAILABLE")
     assert (failed, started) == (["t_1"], [])
+
+
+# ---------------------------------------------------------------------------
+# 공고 찾기: 이번 문장에서 말한 구로 찾고, 조건은 저장하지 않는다 (Refs #30, REQ-028)
+# ---------------------------------------------------------------------------
+@pytest.mark.anyio
+@pytest.mark.parametrize(("district", "codes"), [("강서구", ["11500"]), (None, [])])
+async def test_find_notices_uses_only_district_in_message(
+    run_turn_calls, monkeypatch, district: str | None, codes: list[str]
+) -> None:
+    """예전에 저장된 구(마포구)는 쓰지 않는다. 공고가 없어도 턴은 정상으로 끝난다."""
+    tool_inputs = []
+
+    class FakeNoticeTool:
+        args_schema = get_tool("policy_search_notices").args_schema
+
+        async def ainvoke(self, tool_input: dict[str, Any]) -> ToolResult[Any]:
+            tool_inputs.append(tool_input)
+            return ToolResult[Any](
+                status="NO_RESULT",
+                data={"notices": [], "passages": []},
+                missing_fields=[],
+                warnings=[],
+                assumptions=[],
+                basis={"evaluation_date": tool_input["execution_context"]["evaluation_date"]},
+                rule_version=None,
+                data_version=None,
+            )
+
+    async def llm(text: str) -> Intent:
+        slot = {"scope": "conditions", "path": "region.sigunguCodes", "value": district}
+        slots = [SlotItem(**slot, unit="NONE", period="NONE")] if district else []
+        return Intent(task=TaskName.FIND_NOTICES, slots=slots)
+
+    monkeypatch.setattr(tool_runner, "get_tool", lambda name: FakeNoticeTool())
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+    state = {"conditions": {"region": {"sigunguCodes": ["11440"]}}}
+
+    await run_message({**TURN, "state": state}, "공고 찾아줘")
+
+    assert [tool_input["district_codes"] for tool_input in tool_inputs] == [codes]
+    assert run_turn_calls["state"] == [state]
+    [[saved]] = run_turn_calls["results"]
+    [card] = [data for event, data in run_turn_calls["events"] if event == "card"]
+    assert (saved["tool"], saved["resultId"]) == ("search_notices", card["resultId"])
+    assert card["type"] == "NoticeListCard"
+    assert run_turn_calls["answer"] == ["공고를 찾지 못했어요."]
+    assert run_turn_calls["events"][-1][0] == "done"

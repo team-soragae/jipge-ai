@@ -15,6 +15,7 @@ from pydantic_core import to_jsonable_python
 from app.agent.tool_inputs import (
     HOUSING_PATHS,
     build_housing_input,
+    build_notice_input,
     build_policy_input,
     find_missing_housing,
 )
@@ -28,6 +29,7 @@ KST = timezone(timedelta(hours=9))
 INPUT_BUILDERS: dict[str, Callable[[dict[str, Any], date], tuple[dict[str, Any], list]]] = {
     "housing_recommend_regions": build_housing_input,
     "policy_judge_eligibility": build_policy_input,
+    "policy_search_notices": build_notice_input,
 }
 # 꼭 필요한 조건이 있는 Tool. 정책 판정은 조건이 없어도 부분 판정을 해서 여기 없다
 MISSING_FINDERS: dict[str, Callable[[dict[str, Any]], list[str]]] = {

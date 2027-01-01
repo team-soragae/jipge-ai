@@ -346,3 +346,70 @@ def build_policy_card(result: dict[str, Any]) -> dict[str, Any]:
         "props": props,
         "fallbackText": fallback_text,
     }
+
+
+# 공고 카드: docs/tools/policy_search_notices.md 7절
+# [확인] 필드 이름은 화면(jipge-frontend cardProps.ts NoticeItem)의 제안을 따른다. 용현과 확정한다
+# 상태 라벨은 fallbackText에만 쓴다. 화면 문구는 React가 정한다.
+NOTICE_STATUS_LABELS = {
+    "UPCOMING": "접수 예정",
+    "OPEN": "모집 중",
+    "CLOSED": "접수 마감",
+    "ALWAYS_OPEN": "상시 모집",
+}
+MAX_FALLBACK_NOTICES = 3
+MAX_FALLBACK_TITLE = 60  # 공고명은 200자까지 올 수 있다. fallbackText는 500자 이내다
+
+
+def _month_text(month: str | None) -> str | None:
+    """2027-12 → 2027년 12월. 없으면 None."""
+    if month is None:
+        return None
+    year, number = month.split("-")
+    return f"{year}년 {int(number)}월"
+
+
+def _notice_props(notice: dict[str, Any]) -> dict[str, Any]:
+    """공고 하나를 카드용 camelCase dict로 옮긴다. 값은 바꾸지 않고 예상 시기만 읽기 쉽게 쓴다."""
+    return {
+        "noticeId": notice["notice_id"],
+        "policyId": notice["policy_id"],
+        "title": notice["title"],
+        "sigunguCode": notice["sigungu_code"],  # 서울 전체 공고면 null
+        "applyStartDate": notice["apply_start"],
+        "applyEndDate": notice["apply_end"],
+        "status": notice["apply_status"],
+        "isPrevious": notice["is_previous"],
+        "nextExpectedText": _month_text(notice["expected_next_month"]),
+        "url": notice["url"],
+    }
+
+
+def _notice_fallback(notice: dict[str, Any]) -> str:
+    """공고 하나의 요약. 예: 2026년 3차 행복주택(서울 전체, 접수 예정, 2027-01-11~2027-01-13)"""
+    parts = [notice["district"] or "서울 전체", NOTICE_STATUS_LABELS[notice["apply_status"]]]
+    if notice["apply_start"] or notice["apply_end"]:
+        parts.append(f"{notice['apply_start'] or ''}~{notice['apply_end'] or ''}")
+    if notice["is_previous"]:
+        parts.append("이전 공고")
+    return f"{notice['title'][:MAX_FALLBACK_TITLE]}({', '.join(parts)})"
+
+
+def build_notice_card(result: dict[str, Any]) -> dict[str, Any]:
+    """policy_search_notices(LIST_NOTICES) ToolResult로 NoticeListCard를 만든다."""
+    notices = result["data"]["notices"]
+    if notices:
+        items = " / ".join(_notice_fallback(notice) for notice in notices[:MAX_FALLBACK_NOTICES])
+        fallback_text = f"공고 {len(notices)}건: {items}"
+    else:
+        fallback_text = "조건에 맞는 공고를 찾지 못했어요."
+
+    return {
+        "type": "NoticeListCard",
+        "schemaVersion": 1,
+        "props": {
+            "notices": [_notice_props(notice) for notice in notices],
+            "evaluationDate": result["basis"]["evaluation_date"],
+        },
+        "fallbackText": fallback_text,
+    }

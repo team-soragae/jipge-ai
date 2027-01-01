@@ -140,3 +140,19 @@ def find_missing_housing(tool_input: dict[str, Any]) -> list[str]:
     if "MONTHLY" in tool_input.get("rent_types", []):
         required.append("max_monthly_rent_krw")
     return [HOUSING_PATHS[name] for name in required if name not in tool_input]
+
+
+def build_notice_input(
+    conditions: dict[str, Any], evaluation_date: date
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """policy_search_notices의 공고 목록(LIST_NOTICES) 입력을 만든다.
+
+    conditions에는 이번 문장에서 말한 구만 들어온다. 구가 없으면 서울 전체를 찾는다.
+    """
+    tool_input = {
+        "operation": "LIST_NOTICES",
+        # Tool은 None을 받지 않는다. 빈 목록이 "서울 전체"다
+        "district_codes": _read_path(conditions, "conditions.region.sigunguCodes") or [],
+        "execution_context": {"evaluation_date": evaluation_date},
+    }
+    return tool_input, []
