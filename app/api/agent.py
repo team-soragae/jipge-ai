@@ -17,7 +17,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from ulid import ULID
 
-from app.agent.cards import build_notice_card, build_policy_card, build_region_card
+from app.agent.cards import (
+    build_notice_card,
+    build_policy_card,
+    build_region_card,
+    build_risk_input_card,
+)
 from app.agent.condition_text import add_condition_text, describe_start
 from app.agent.conditions import (
     apply_start_conditions,
@@ -139,18 +144,31 @@ AI_FAILED_ERROR = ("AI_FAILED", "답변을 가져오지 못했습니다. 잠시 
 # 하루 LLM 호출 상한에 걸렸을 때. 따로 정한 코드가 없어 "LLM 응답 없음"과 같은 코드를 쓴다
 UNAVAILABLE_ERROR = (UpstreamUnavailableError.code, UpstreamUnavailableError.message)
 UNSUPPORTED_TEXT = (
-    "지금은 지역 추천, 지원정책 자격 확인, 공고 찾기와 공고 내용 확인을 도와드릴 수 있어요. "
-    "등기부 위험분석은 위험분석 탭에서 등기부를 올리면 할 수 있어요."
+    "지금은 지역 추천, 지원정책 자격 확인, 공고 찾기와 공고 내용 확인, "
+    "등기부 위험분석을 도와드릴 수 있어요."
+)
+RISK_INPUT_TEXT = (
+    "카드에 주소와 보증금을 입력하고 등기부를 올려 주세요. "
+    "지금은 글자가 들어 있는 PDF만 읽을 수 있어요."
+)
+RISK_LOGIN_TEXT = "등기부 위험분석은 로그인한 뒤에 이용할 수 있어요."
+# 보고서 질문(ASK_RISK_REPORT)은 아직 연결하지 않았다. 연결하면 지운다
+RISK_REPORT_GUIDE = (
+    "위험분석 보고서에 대한 질문은 아직 답해 드리지 못해요. "
+    "항목별 결과는 보고서에서 확인할 수 있어요."
 )
 
 
-def _card_event(card: dict[str, Any]) -> dict[str, Any]:
-    """Card Adapter 결과에 Runtime 필드를 붙여 card 이벤트 data를 만든다(인터페이스 명세 6.1절)."""
+def _card_event(card: dict[str, Any], *, has_result: bool = True) -> dict[str, Any]:
+    """Card Adapter 결과에 Runtime 필드를 붙여 card 이벤트 data를 만든다(인터페이스 명세 6.1절).
+
+    입력 카드는 보여 줄 결과가 없다. 결과 없이 ID만 보내면 Spring이 완료 보고를 거절한다.
+    """
     return {
         "componentId": f"cmp_{ULID()}",
         "type": card["type"],
         # 이 ID로 완료 보고 results[]에 Tool 결과를 함께 보낸다. Spring이 이 ID로 저장한다
-        "resultId": f"res_{ULID()}",
+        "resultId": f"res_{ULID()}" if has_result else None,
         "schemaVersion": card["schemaVersion"],
         "props": card["props"],
         "supersedes": [],
@@ -200,6 +218,10 @@ async def _answer_message(
         answer = await _answer_notice_text(turn, text, intent, trace)
     elif intent.task == TaskName.SIMULATE_ELIGIBILITY and not supposed:
         answer = ASK_SUPPOSED_TEXT
+    elif intent.task == TaskName.START_RISK_ANALYSIS:
+        answer = await _start_risk_analysis(key, turn, components)
+    elif intent.task == TaskName.ASK_RISK_REPORT:
+        answer = RISK_REPORT_GUIDE
     elif handler is None:
         answer = UNSUPPORTED_TEXT
     else:
@@ -254,6 +276,21 @@ async def _answer_message(
     if state.get("pendingQuestion") != pending:
         state = {**state, "pendingQuestion": pending}
     return answer, state
+
+
+async def _start_risk_analysis(
+    key: str, turn: dict[str, Any], components: list[dict[str, Any]]
+) -> str:
+    """위험분석 입력 카드를 보낸다. 분석은 사용자가 카드의 버튼으로만 시작한다(REQ-042).
+
+    위험분석은 회원만 쓸 수 있다. 비회원에게는 카드를 보내지 않는다.
+    """
+    if turn["subject"]["type"] != "MEMBER":
+        return RISK_LOGIN_TEXT
+    component = _card_event(build_risk_input_card(), has_result=False)
+    await publish_event(key, "card", component)
+    components.append(component)
+    return RISK_INPUT_TEXT
 
 
 async def _answer_notice_text(

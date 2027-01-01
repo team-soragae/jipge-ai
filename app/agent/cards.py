@@ -413,3 +413,18 @@ def build_notice_card(result: dict[str, Any]) -> dict[str, Any]:
         },
         "fallbackText": fallback_text,
     }
+
+
+def build_risk_input_card() -> dict[str, Any]:
+    """위험분석 입력 카드(RiskReviewCard). 업로드부터 "분석 진행"까지 이 카드 안에서 한다.
+
+    서류를 올리기 전이라 값이 모두 비어 있다. 카드는 대화에 계속 남으므로 주소나 등기부 값은
+    props와 fallbackText에 넣지 않는다(Agent 인터페이스 명세 6.3절).
+    """
+    return {
+        "type": "RiskReviewCard",
+        "schemaVersion": 1,
+        # [확인] 올리기 전의 status는 명세에 없다. 화면은 props를 쓰지 않는다
+        "props": {"documentId": None, "status": None, "expiresAt": None},
+        "fallbackText": "등기부 위험분석 입력 카드: 주소와 보증금을 입력하고 등기부를 올려 주세요.",
+    }
