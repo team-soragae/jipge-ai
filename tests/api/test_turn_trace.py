@@ -1,15 +1,20 @@
 """턴 trace가 보고에 들어가는지, 민감한 값이 없는지 확인한다 (Refs #33). LLM·Spring은 가짜다."""
 
 import json
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from app.agent import tool_runner
+from app.agent import trace as trace_module
 from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
+from app.agent.llm_log import LLMLog
+from app.agent.tool_runner import ToolRun
 from app.agent.trace import TurnTrace
 from app.api import agent
 from app.api.agent import MessageInput, OnboardingInput, _run_turn
+from app.core.exceptions import JipgeError
 from app.schemas.tool_result import ToolResult
 from app.tools.mock_results import load_mock_result
 from app.tools.registry import get_tool
@@ -141,6 +146,7 @@ async def test_trace_records_missing_conditions(reports, monkeypatch) -> None:
     tool = reports["complete"][0]["trace"]["tool"]
     assert (tool["called"], tool["status"], tool["resultId"]) == (False, "NEED_MORE_INFO", None)
     assert "conditions.work.address" in tool["missing"]
+    assert tool["latencyMs"] is None  # 부르지 않았으니 걸린 시간도 없다
 
 
 @pytest.mark.anyio
@@ -189,3 +195,26 @@ async def test_broken_trace_does_not_break_answer(reports, monkeypatch) -> None:
 
     assert reports["fail"] == []
     assert reports["complete"][0]["trace"] == {"v": 1, "traceError": "KeyError"}
+
+
+@pytest.mark.parametrize("end", ["finished", "rejected", "stopped"])
+def test_tool_latency_is_recorded(monkeypatch: pytest.MonkeyPatch, end: str) -> None:
+    """Tool이 끝나든, 조건을 거절하든, 도중에 멈추든 걸린 시간이 남는다."""
+    now = 10.0
+    monkeypatch.setattr(trace_module, "time", SimpleNamespace(monotonic=lambda: now))
+    trace = TurnTrace(state={}, llm_log=LLMLog())
+
+    trace.start_tool("housing_recommend_regions")
+    now = 12.5
+    if end == "finished":
+        run = ToolRun(
+            result={"status": "SUCCESS", "missing_fields": []}, called=True, saved_input={}
+        )
+        trace.finish_tool(run, "r_1")
+    elif end == "rejected":
+        trace.fail_tool(JipgeError())
+    if end != "stopped":
+        now = 20.0  # 끝난 뒤 답변을 보낸 시간은 더하지 않는다
+    built = trace.build(error=TimeoutError() if end == "stopped" else None)
+
+    assert built["tool"]["latencyMs"] == 2500
