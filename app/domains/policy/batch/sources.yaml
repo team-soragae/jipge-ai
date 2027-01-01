@@ -1,0 +1,327 @@
+# 적재할 공고·안내 문서 목록. 읽는 코드: batch/sources.py (ai #52·#53, 담당: 용현)
+#
+# 원본 파일(PDF·md·hwpx)은 레포에 넣지 않는다. 각자 받은 폴더를 --source-dir로 준다(여러 번 가능).
+# file: 원본 폴더 기준 경로. 와일드카드(*) 가능. 폴더 없이 파일 이름만 쓰면 하위 폴더까지 찾는다.
+# headings: 제목 줄 규칙 묶음(sources.py HEADING_PRESETS). 생략하면 md는 markdown, 나머지는 generic_notice
+# pages: PDF에서 넣을 [첫 쪽, 끝 쪽]. 생략하면 전부
+# x_tolerance: 띄어쓰기가 빠지는 PDF만 작게(예: 1.5)
+# kind: NOTICE(공고, 기본) | GUIDE(서울주거포털 안내 페이지, notice_id는 GUIDE_로 시작)
+# 출처 표기는 rules/policy-rules-2026.1.yaml의 sources와 맞춘다.
+
+notices:
+  # ---------------------------------------------------------------- 공고 (판정 규칙 있음)
+  - notice_id: SEOUL_YOUTH_MONTHLY_RENT_2026
+    policy_id: SEOUL_YOUTH_MONTHLY_RENT
+    provider: SEOUL
+    title: 서울특별시 공고 제2026-1440호 2026년 서울시 청년월세지원 모집 공고
+    notice_date: 2026-04-30
+    apply_start: 2026-05-06
+    apply_end: 2026-05-19
+    url: https://housing.seoul.go.kr
+    sources:
+      - file: 26년 서울시 청년월세지원 모집 공고.pdf
+        source_title: 2026년 서울시 청년월세지원 모집 공고
+        headings: seoul_notice
+        pages: [1, 13]
+      - file: 2026 서울시 청년월세지원 FAQ게시.pdf
+        source_title: 2026년 서울시 청년월세지원 FAQ
+        headings: seoul_faq
+        pages: [10, 39] # 1~9쪽은 질문 목차
+
+  - notice_id: MOLIT_YOUTH_MONTHLY_RENT_2026
+    policy_id: MOLIT_YOUTH_MONTHLY_RENT
+    provider: MOLIT
+    title: 국토교통부 청년월세 지원사업 매뉴얼(2026.3)
+    notice_date: 2026-03-01 # 발행 2026.3 (일자 표기 없음). 규칙 YAML as_of_date와 같게
+    apply_start: 2026-03-30
+    apply_end: 2026-05-29
+    url: https://www.bokjiro.go.kr
+    sources:
+      - file: 2026년 국토부 청년월세 지원사업 매뉴얼.pdf
+        source_title: 청년월세 지원사업 매뉴얼(2026.3)
+        headings: molit_manual
+        pages: [23, 86] # 1~22쪽은 목차·Q&A 목차·연락처, 87쪽부터 서식
+
+  # ---------------------------------------------------------------- SH 공고 (2026-12 모집중 목록, ai #52)
+  # 원본: 바탕화면 집게_공고자료/NN_... 폴더. apply_start·apply_end는 공고문의 인터넷 청약 접수기간
+  - notice_id: SH_YOUTH_PURCHASE_2026_2
+    policy_id: SH_YOUTH_PURCHASE_RENTAL
+    provider: SH
+    title: 2026년 2차 청년 매입임대주택 입주자 모집공고
+    notice_date: 2026-12-28
+    apply_start: 2027-01-18
+    apply_end: 2027-01-20
+    url: https://www.i-sh.co.kr/main/lay2/program/S1T294C295/www/brd/m_241/view.do?seq=315686
+    sources:
+      - file: 01_SH_청년매입임대_2026-2차/1_*모집공고문*.pdf
+        source_title: 2026년 2차 청년 매입임대주택 입주자 모집공고문
+        x_tolerance: 1.5 # 기본값으로는 띄어쓰기가 빠진다
+      - file: 01_SH_청년매입임대_2026-2차/4_*부모 범위 기준.pdf
+        source_title: 청년 매입임대주택 신청 관련 부모 범위 기준
+
+  - notice_id: SH_HAPPY_HOUSING_2026_3
+    provider: SH
+    title: 2026년 3차 행복주택 입주자 모집공고
+    notice_date: 2026-12-23
+    apply_start: 2027-01-11
+    apply_end: 2027-01-13
+    url: https://www.i-sh.co.kr/main/lay2/program/S1T294C295/www/brd/m_241/view.do?seq=315316
+    sources:
+      - file: 02_SH_행복주택_2026-3차/2026년 3차 행복주택 공고문*.pdf
+        source_title: 2026년 3차 행복주택 입주자 모집공고문
+
+  - notice_id: SH_LONG_TERM_JEONSE_52
+    provider: SH
+    title: 제52차 장기전세주택 입주자 모집공고
+    notice_date: 2026-12-21
+    apply_start: 2027-01-14 # 1순위 접수일
+    apply_end: 2027-01-19 # 3·4순위 접수일(순위별 하루씩)
+    url: https://www.i-sh.co.kr/main/lay2/program/S1T294C295/www/brd/m_241/view.do?seq=315155
+    sources:
+      - file: 03_SH_장기전세_제52차/*입주자 모집공고*.pdf
+        source_title: 제52차 장기전세주택 입주자 모집공고문
+      - file: 03_SH_장기전세_제52차/*유의사항*.pdf
+        source_title: 제52차 장기전세주택 신규 공급주택 입주자 유의사항
+
+  - notice_id: SH_MIRINAE_JEONSE2_9
+    provider: SH
+    title: 제9차 장기전세주택2(미리내집) 입주자 모집 공고
+    notice_date: 2026-12-21
+    apply_start: 2027-01-04
+    apply_end: 2027-01-06
+    url: https://www.i-sh.co.kr/main/lay2/program/S1T294C295/www/brd/m_241/view.do?seq=315160
+    sources:
+      - file: 04_SH_미리내집_장기전세2_제9차/*모집 공고문.pdf
+        source_title: 제9차 장기전세주택2(미리내집) 입주자 모집 공고문
+      - file: 04_SH_미리내집_장기전세2_제9차/*유의사항*.pdf
+        source_title: 제9차 장기전세주택2(미리내집) 신규 공급주택 입주자 유의사항
+
+  - notice_id: SH_MIRINAE_GENERAL_2026_2
+    provider: SH
+    title: 2026년 제2차 일반주택형 미리내집(신혼·신생아 매입임대주택Ⅱ) 입주자 모집공고
+    notice_date: 2026-12-24
+    apply_start: 2027-01-20
+    apply_end: 2027-01-22
+    url: https://www.i-sh.co.kr/main/lay2/program/S1T294C295/www/brd/m_241/view.do?seq=315491
+    sources:
+      - file: 05_SH_미리내집_일반주택형_2026-2차/*입주자 모집공고문.pdf
+        source_title: 2026년 제2차 일반주택형 미리내집 입주자 모집공고문
+        x_tolerance: 1.5 # 기본값으로는 띄어쓰기가 빠진다
+      - file: 05_SH_미리내집_일반주택형_2026-2차/*심사서류제출신청*.pdf
+        source_title: 2026년 제2차 일반주택형 미리내집 심사서류 제출 안내
+
+  - notice_id: SH_SINNAE_MEDICAL_SAFE_2026_2
+    provider: SH
+    title: 2026-2차 신내의료안심주택 잔여세대 입주자 모집공고
+    district: 중랑구
+    notice_date: 2026-11-30
+    apply_start: 2026-12-15
+    apply_end: 2026-12-17
+    url: https://www.i-sh.co.kr/main/lay2/program/S1T294C295/www/brd/m_241/view.do?seq=314144
+    sources:
+      - file: 07_SH_신내의료안심주택_2026-2차잔여/*.pdf
+        source_title: 2026-2차 신내의료안심주택 잔여세대 입주자 모집공고문
+
+  - notice_id: SH_PERMANENT_RENTAL_2026
+    provider: SH
+    title: 2026년 영구임대주택 예비입주자 모집공고
+    notice_date: 2026-11-19
+    apply_start: 2026-11-30
+    apply_end: 2026-12-04
+    url: https://www.i-sh.co.kr/main/lay2/program/S1T294C295/www/brd/m_241/view.do?seq=313610
+    sources:
+      - file: 08_SH_영구임대_2026예비/*모집공고문.pdf
+        source_title: 2026년 영구임대주택 예비입주자 모집공고문
+
+  # 보류: 06 동작구 신혼부부 맞춤형 잔여세대(공고문이 이미지 PDF라 글자를 읽을 수 없음)
+
+  # ---------------------------------------------------------------- LH 서울 공고 (2026-12 공고중 목록, ai #52)
+  - notice_id: LH_HAPPY_HOUSING_GONGNEUNG_YANGWON_S1
+    provider: LH
+    title: 서울공릉, 서울양원S1BL 행복주택 예비입주자 모집공고
+    notice_date: 2026-12-22
+    apply_start: 2027-01-04
+    apply_end: 2027-01-06
+    url: https://apply.lh.or.kr/lhapply/apply/wt/wrtanc/selectWrtancInfo.do?panId=2015122300021142&ccrCnntSysDsCd=03&uppAisTpCd=06&aisTpCd=10&mi=1026
+    sources:
+      - file: 09_LH_행복주택_서울공릉양원S1BL/*모집공고문*.pdf
+        source_title: 서울공릉, 서울양원S1BL 행복주택 예비입주자 모집공고문
+
+  - notice_id: LH_LANDLORD_RENTAL_PURCHASE_2026
+    provider: LH
+    title: "[서울지역본부] 집주인 임대주택 예비입주자 모집공고(매입형)"
+    notice_date: 2026-12-30
+    apply_start: 2027-01-11
+    apply_end: 2027-01-13
+    url: https://apply.lh.or.kr/lhapply/apply/wt/wrtanc/selectWrtancInfo.do?panId=2015122300021248&ccrCnntSysDsCd=03&uppAisTpCd=13&aisTpCd=37&mi=1026
+    sources:
+      - file: 10_LH_집주인임대_매입형/*모집공고문*.pdf
+        source_title: 집주인 임대주택(매입형) 예비입주자 모집공고문
+
+  - notice_id: LH_LANDLORD_RENTAL_REMODEL_2026
+    provider: LH
+    title: "[서울지역본부] 집주인 임대주택 예비입주자 모집공고(건설개량형)"
+    notice_date: 2026-12-30
+    apply_start: 2027-01-11
+    apply_end: 2027-01-13
+    url: https://apply.lh.or.kr/lhapply/apply/wt/wrtanc/selectWrtancInfo.do?panId=2015122300021247&ccrCnntSysDsCd=03&uppAisTpCd=13&aisTpCd=36&mi=1026
+    sources:
+      - file: 11_LH_집주인임대_건설개량형/*모집공고문*.pdf
+        source_title: 집주인 임대주택(건설개량형) 예비입주자 모집공고문
+
+  # 보류: 12 서울양원S2BL 신혼희망타운 행복주택(폴더에 대구경북 공고가 잘못 들어 있음. 링크 정정 후 다시 받기)
+  # 보류: 13 청년안심주택, 14 장기안심주택 최신 공고(아직 파일 없음)
+
+  # ---------------------------------------------------------------- 서울주거포털 안내 페이지
+  # notice_date는 수집일. 접수 기간이 없어 상시(ALWAYS_OPEN)로 들어간다
+  - notice_id: GUIDE_YOUTH_MONTHLY_RENT
+    kind: GUIDE
+    policy_id: SEOUL_YOUTH_MONTHLY_RENT
+    provider: SEOUL
+    title: 서울주거포털 청년월세지원 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_060513
+    sources:
+      - file: youth_monthly_rent.md
+        source_title: 청년월세지원
+
+  - notice_id: GUIDE_YOUTH_DEPOSIT_INTEREST
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 청년임차보증금 이자지원 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_040901
+    sources:
+      - file: youth_deposit_interest.md
+        source_title: 청년임차보증금 이자지원
+
+  - notice_id: GUIDE_RENT_DEPOSIT_FUND
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 전월세(보증금) 자금 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_070400
+    sources:
+      - file: rent_deposit_fund.md
+        source_title: 전월세(보증금) 자금
+
+  - notice_id: GUIDE_HOUSING_FINANCE
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 주택금융지원 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_070300
+    sources:
+      - file: housing_finance.md
+        source_title: 주택금융지원
+
+  - notice_id: GUIDE_YOUTH_SAFE_HOUSING
+    kind: GUIDE
+    policy_id: YOUTH_SAFE_HOUSING
+    provider: SEOUL
+    title: 서울주거포털 청년안심주택 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh02_05
+    sources:
+      - file: youth_safe_housing.md
+        source_title: 청년안심주택
+
+  - notice_id: GUIDE_HAPPY_HOUSING
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 행복주택 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_060503
+    sources:
+      - file: happy_housing.md
+        source_title: 행복주택
+
+  - notice_id: GUIDE_YOUTH_JEONSE_RENTAL
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 청년전세임대주택 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_060506
+    sources:
+      - file: youth_jeonse_rental.md
+        source_title: 청년전세임대주택
+
+  - notice_id: GUIDE_HAPPY_DORM
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 행복기숙사 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_060510
+    sources:
+      - file: happy_dorm.md
+        source_title: 행복기숙사
+
+  - notice_id: GUIDE_LONG_TERM_SAFE_DEPOSIT
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 보증금지원형 장기안심주택 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_031000
+    sources:
+      - file: long_term_safe_deposit.md
+        source_title: 보증금지원형 장기안심주택
+
+  - notice_id: GUIDE_RETURN_GUARANTEE_FEE
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 전세보증금 반환보증 보증료 지원 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_061030
+    sources:
+      - file: return_guarantee_fee.md
+        source_title: 전세보증금 반환보증 보증료 지원
+
+  - notice_id: GUIDE_HOUSING_BENEFIT_RENT
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 주거급여 수급자 지원(임차급여) 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_061021
+    sources:
+      - file: housing_benefit_rent.md
+        source_title: 주거급여(임차급여)
+
+  - notice_id: GUIDE_SEOUL_HOUSING_VOUCHER
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 서울형 주택바우처 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh_061010
+    sources:
+      - file: seoul_housing_voucher.md
+        source_title: 서울형 주택바우처
+
+  - notice_id: GUIDE_CARE_LEAVER_RENTAL
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 보호종료아동·쉼터퇴소 청소년 임대주택 지원 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh01_061027
+    sources:
+      - file: care_leaver_rental.md
+        source_title: 보호종료아동·쉼터퇴소 청소년 임대주택
+
+  - notice_id: GUIDE_JEONSE_FRAUD_PREVENTION
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 전세사기 피해 예방 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh05_070200
+    sources:
+      - file: jeonse_fraud_prevention.md
+        source_title: 전세사기 피해 예방
+
+  - notice_id: GUIDE_JEONSE_FRAUD_SUPPORT
+    kind: GUIDE
+    provider: SEOUL
+    title: 서울주거포털 전세사기 피해 지원 안내
+    notice_date: 2027-01-01
+    url: https://housing.seoul.go.kr/site/main/content/sh05_070300
+    sources:
+      - file: jeonse_fraud_support.md
+        source_title: 전세사기 피해 지원

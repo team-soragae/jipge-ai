@@ -19,7 +19,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.policy.districts import DISTRICT_CODES_BY_NAME
-from app.domains.policy.models import PolicyNotice
+from app.domains.policy.models import GUIDE_NOTICE_PREFIX, PolicyNotice
 from app.domains.policy.schemas import ApplicationStatus, Notice
 
 # D-29
@@ -56,8 +56,11 @@ class NoticeListOutcome:
 async def fetch_notice_rows(
     session: AsyncSession, districts: Sequence[str] | None
 ) -> list[NoticeRow]:
-    """구 이름 목록의 공고와 서울 전체 공고를 읽는다. districts가 None이면 전부 읽는다."""
-    stmt = select(PolicyNotice)
+    """구 이름 목록의 공고와 서울 전체 공고를 읽는다. districts가 None이면 전부 읽는다.
+
+    서울주거포털 안내 페이지(GUIDE_) 행은 공고가 아니라서 뺀다.
+    """
+    stmt = select(PolicyNotice).where(~PolicyNotice.notice_id.startswith(GUIDE_NOTICE_PREFIX))
     if districts is not None:
         stmt = stmt.where(
             or_(PolicyNotice.district.is_(None), PolicyNotice.district.in_(list(districts)))
