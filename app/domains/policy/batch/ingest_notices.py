@@ -1,25 +1,26 @@
-"""공고문 PDF를 청크로 나눠 임베딩하고 DB에 넣는다. (ai #53, 담당: 용현)
+"""공고문·안내 문서를 청크로 나눠 임베딩하고 DB에 넣는다. (ai #52·#53, 담당: 용현)
 
 넣는 테이블: policy_notices, policy_notice_chunks
 
-P0 범위는 공고 2건이다(서울시 청년월세, 국토부 청년월세). 서울시 공고에는 FAQ도 같은 공고의
-근거 문서로 붙인다(청크의 source_title로 구분).
+넣을 문서 목록은 sources.yaml에 있다(읽는 코드 sources.py). 문서를 추가할 때는 YAML만 고친다.
+- 공고: SH·LH·서울시·국토부 모집 공고문(PDF). 원본은 레포에 넣지 않고 사람이 받아 둔다.
+- 안내: 서울주거포털 정책 안내 페이지 본문(md). notice_id가 GUIDE_로 시작한다.
 
-PDF 원본은 레포에 넣지 않는다. 각자 받은 PDF가 있는 폴더를 --pdf-dir로 준다.
-파일 이름으로 찾으므로 하위 폴더에 있어도 된다.
+원본 폴더는 --source-dir로 준다(여러 번 줄 수 있다). 파일이 아직 없는 문서는 건너뛰고 알려 준다.
 
 임베딩은 유료 호출이다(Gemini gemini-embedding-001, 단가는 embedding.PROVIDERS).
-먼저 --dry-run으로 청크 수와 토큰 수(예상 금액)를 확인하고, 확인받은 뒤 실행한다.
+먼저 --dry-run으로 문서별 청크 수·예시와 예상 금액을 확인하고, 확인받은 뒤 실행한다.
+DB에 이미 같은 청크가 있는 문서는 다시 임베딩하지 않는다(--force로 전부 다시).
 
 실행 예:
-    uv run python -m app.domains.policy.batch.ingest_notices --pdf-dir "<PDF 폴더>" --dry-run
-    uv run python -m app.domains.policy.batch.ingest_notices --pdf-dir "<PDF 폴더>"
-
-다시 실행하면 같은 공고의 청크를 지우고 새로 넣는다(공고 행은 갱신).
+    uv run python -m app.domains.policy.batch.ingest_notices \\
+        --source-dir "<공고 PDF 폴더>" --source-dir data/policy/pages --dry-run
+    uv run python -m app.domains.policy.batch.ingest_notices --source-dir ... --only GUIDE_
 
 모델 비교(embedding_cache 참고):
+    --store db      DB에만 저장 (기본)
     --store cache   DB는 그대로 두고 비교용 파일에만 저장
-    --store both    DB와 파일 둘 다 (기본)
+    --store both    DB와 파일 둘 다
     --export-db     DB에 이미 있는 벡터를 파일로 꺼낸다. API를 부르지 않아 비용 없음
 """
 
@@ -27,8 +28,7 @@ import argparse
 import asyncio
 import json
 import logging
-import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
 
@@ -41,128 +41,35 @@ from app.domains.policy.batch.embedding_cache import (
     now_iso,
     write_cache,
 )
-from app.domains.policy.chunking import CHUNK_VERSION, Chunk, HeadingRule, chunk_pages
+from app.domains.policy.batch.sources import (
+    NoticeSpec,
+    SourceSpec,
+    find_file,
+    load_sources,
+    read_source,
+)
+from app.domains.policy.chunking import CHUNK_VERSION, Chunk, chunk_pages
 from app.domains.policy.embedding import (
     PROVIDERS,
     Embedder,
     embedding_input,
     make_embedder,
 )
-from app.domains.policy.schemas import ApplicationStatus, PolicyId
+from app.domains.policy.schemas import ApplicationStatus
 
 logger = logging.getLogger(__name__)
 
 KRW_PER_USD = 1450  # 금액 보고용 대략 환율
 
-# ---------------------------------------------------------------------------
-# 문서별 청크 규칙
-# ---------------------------------------------------------------------------
-SEOUL_NOTICE_HEADINGS = (
-    HeadingRule(0, re.compile(r"^(?P<label>[1-9]\.\s+\S.*)$")),  # "2. 신청 자격․요건"
-    HeadingRule(1, re.compile(r"^(?P<label>□\s*\S.*)$")),  # "□ 자격 요건"
-)
-SEOUL_FAQ_HEADINGS = (
-    HeadingRule(0, re.compile(r"^(?P<label>\S.*관련 Q&A)$")),  # "신청자격 관련 Q&A"
-    HeadingRule(1, re.compile(r"^(?P<label>Q\d+)(\s|$)"), pull_previous_line=True),
-)
-MOLIT_CHAPTERS = (
-    "추진 근거 및 체계|사업 개요|신청 및 접수|소득·재산 조사|지원 결정 및 통보"
-    "|청년월세 지원금 지급|이의신청|사후관리"
-)
-MOLIT_HEADINGS = (
-    HeadingRule(0, re.compile(rf"^[1-6]\s+(?P<label>{MOLIT_CHAPTERS})(\s|$)")),
-    HeadingRule(1, re.compile(r"^(?P<label>Q\d+)\s+\S")),  # "Q2 나이는 …"
-    HeadingRule(1, re.compile(r"^(?P<label>[①-⑳]\s*\S.*)$")),  # "③ 주거비부담 요건"
-)
-MOLIT_DROP = (re.compile(r"^Q A$"), re.compile(r"^&$"))  # Q&A 쪽 머리 장식
-
-
-@dataclass(frozen=True)
-class SourceSpec:
-    """공고 하나에 딸린 근거 문서(PDF) 하나."""
-
-    filename: str
-    source_title: str
-    first_page: int  # 넣을 첫 쪽(1부터). 목차·연락처·서식 쪽은 뺀다
-    last_page: int
-    headings: tuple[HeadingRule, ...]
-    drop: tuple[re.Pattern[str], ...] = ()
-
-
-@dataclass(frozen=True)
-class NoticeSpec:
-    notice_id: str
-    policy_id: str
-    provider: str
-    title: str
-    notice_date: date
-    apply_start: date | None
-    apply_end: date | None
-    url: str
-    sources: tuple[SourceSpec, ...] = field(default=())
-    district: str | None = None  # NULL이면 서울 전체(국토부는 전국)
-
-    @property
-    def notice_year(self) -> int:
-        return self.notice_date.year
-
-
-# 출처 표기는 rules/policy-rules-2026.1.yaml의 sources와 맞춘다.
-NOTICES: tuple[NoticeSpec, ...] = (
-    NoticeSpec(
-        notice_id="SEOUL_YOUTH_MONTHLY_RENT_2026",
-        policy_id=PolicyId.SEOUL_YOUTH_MONTHLY_RENT,
-        provider="SEOUL",
-        title="서울특별시 공고 제2026-1440호 2026년 서울시 청년월세지원 모집 공고",
-        notice_date=date(2026, 4, 30),
-        apply_start=date(2026, 5, 6),
-        apply_end=date(2026, 5, 19),
-        url="https://housing.seoul.go.kr",
-        sources=(
-            SourceSpec(
-                filename="26년 서울시 청년월세지원 모집 공고.pdf",
-                source_title="2026년 서울시 청년월세지원 모집 공고",
-                first_page=1,
-                last_page=13,
-                headings=SEOUL_NOTICE_HEADINGS,
-            ),
-            SourceSpec(
-                filename="2026 서울시 청년월세지원 FAQ게시.pdf",
-                source_title="2026년 서울시 청년월세지원 FAQ",
-                first_page=10,  # 1~9쪽은 질문 목차
-                last_page=39,
-                headings=SEOUL_FAQ_HEADINGS,
-            ),
-        ),
-    ),
-    NoticeSpec(
-        notice_id="MOLIT_YOUTH_MONTHLY_RENT_2026",
-        policy_id=PolicyId.MOLIT_YOUTH_MONTHLY_RENT,
-        provider="MOLIT",
-        title="국토교통부 청년월세 지원사업 매뉴얼(2026.3)",
-        notice_date=date(2026, 3, 1),  # 발행 2026.3 (일자 표기 없음). 규칙 YAML as_of_date와 같게
-        apply_start=date(2026, 3, 30),
-        apply_end=date(2026, 5, 29),
-        url="https://www.bokjiro.go.kr",
-        sources=(
-            SourceSpec(
-                filename="2026년 국토부 청년월세 지원사업 매뉴얼.pdf",
-                source_title="청년월세 지원사업 매뉴얼(2026.3)",
-                first_page=23,  # 1~22쪽은 목차·Q&A 목차·연락처
-                last_page=86,  # 87쪽부터 서식
-                headings=MOLIT_HEADINGS,
-                drop=MOLIT_DROP,
-            ),
-        ),
-    ),
-)
+NOTICES: tuple[NoticeSpec, ...] = load_sources()
+SAMPLE_CHUNKS = 3  # --dry-run에서 문서마다 보여 줄 청크 예시 수
 
 
 @dataclass(frozen=True)
 class NoticeChunk:
     notice_id: str
     source_title: str
-    page: int
+    page: int | None
     clause: str | None
     content: str
 
@@ -183,33 +90,40 @@ def apply_status(spec: NoticeSpec, today: date) -> ApplicationStatus:
 
 
 # ---------------------------------------------------------------------------
-# PDF → 청크
+# 문서 → 청크
 # ---------------------------------------------------------------------------
-def find_pdf(pdf_dir: Path, filename: str) -> Path:
-    hits = sorted(pdf_dir.rglob(filename))
-    if not hits:
-        raise FileNotFoundError(f"{pdf_dir} 아래에 '{filename}' 파일이 없다")
-    return hits[0]
+def source_chunks(spec: NoticeSpec, src: SourceSpec, source_dirs: list[Path]) -> list[NoticeChunk]:
+    pages = read_source(find_file(source_dirs, src.file), src)
+    chunks: list[Chunk] = chunk_pages(pages, src.headings, drop=src.drop)
+    return [
+        NoticeChunk(spec.notice_id, src.source_title, c.page, c.clause, c.content) for c in chunks
+    ]
 
 
-def read_pages(path: Path, first: int, last: int) -> list[tuple[int, str]]:
-    import pdfplumber  # 배치에서만 쓰므로 여기서 불러온다
-
-    with pdfplumber.open(path) as pdf:
-        last = min(last, len(pdf.pages))
-        return [(n, pdf.pages[n - 1].extract_text() or "") for n in range(first, last + 1)]
-
-
-def build_chunks(spec: NoticeSpec, pdf_dir: Path) -> list[NoticeChunk]:
+def build_chunks(spec: NoticeSpec, source_dirs: list[Path]) -> list[NoticeChunk]:
     out: list[NoticeChunk] = []
     for src in spec.sources:
-        pages = read_pages(find_pdf(pdf_dir, src.filename), src.first_page, src.last_page)
-        chunks: list[Chunk] = chunk_pages(pages, src.headings, drop=src.drop)
-        out += [
-            NoticeChunk(spec.notice_id, src.source_title, c.page, c.clause, c.content)
-            for c in chunks
-        ]
+        out += source_chunks(spec, src, source_dirs)
     return out
+
+
+def build_plan(
+    specs: tuple[NoticeSpec, ...], source_dirs: list[Path]
+) -> tuple[list[tuple[NoticeSpec, list[NoticeChunk]]], list[str]]:
+    """문서별 청크를 만든다. 원본 파일이 아직 없는 문서는 건너뛰고 (ID: 이유)로 돌려준다."""
+    plan: list[tuple[NoticeSpec, list[NoticeChunk]]] = []
+    skipped: list[str] = []
+    for spec in specs:
+        try:
+            plan.append((spec, build_chunks(spec, source_dirs)))
+        except FileNotFoundError as e:
+            skipped.append(f"{spec.notice_id}: {e}")
+    return plan, skipped
+
+
+def chunk_rows(chunks: list[NoticeChunk]) -> list[tuple[str, int | None, str | None, str]]:
+    """DB와 비교할 청크 내용. 같으면 다시 임베딩하지 않는다."""
+    return [(c.source_title, c.page, c.clause, c.content) for c in chunks]
 
 
 def count_tokens(texts: list[str]) -> int:
@@ -232,11 +146,12 @@ def cost_line(tokens: int | None, price_per_1m_usd: float) -> str:
 # ---------------------------------------------------------------------------
 async def save(
     spec: NoticeSpec,
-    chunks: list[NoticeChunk],
+    chunks: list[NoticeChunk] | None,
     vectors: list[list[float]],
     embedding_model: str,
     today: date,
 ) -> None:
+    """공고 행을 넣거나 고치고 청크를 갈아 끼운다. chunks가 None이면 공고 행만 고친다."""
     from sqlalchemy import delete
     from sqlalchemy.dialects.postgresql import insert
 
@@ -245,7 +160,7 @@ async def save(
 
     row = {
         "notice_id": spec.notice_id,
-        "policy_id": str(spec.policy_id),
+        "policy_id": spec.policy_id,
         "provider": spec.provider,
         "title": spec.title,
         "district": spec.district,
@@ -260,6 +175,8 @@ async def save(
     stmt = stmt.on_conflict_do_update(index_elements=["notice_id"], set_=row)
     async with get_sessionmaker()() as session, session.begin():
         await session.execute(stmt)
+        if chunks is None:
+            return
         await session.execute(
             delete(PolicyNoticeChunk).where(PolicyNoticeChunk.notice_id == spec.notice_id)
         )
@@ -275,6 +192,35 @@ async def save(
             )
             for c, v in zip(chunks, vectors, strict=True)
         )
+
+
+async def unchanged_notices(
+    plan: list[tuple[NoticeSpec, list[NoticeChunk]]], embedding_model: str
+) -> set[str]:
+    """DB에 같은 모델로 같은 청크가 이미 있는 문서 ID. 이 문서는 다시 임베딩하지 않는다."""
+    from sqlalchemy import select
+
+    from app.db.session import get_sessionmaker
+    from app.domains.policy.models import PolicyNoticeChunk
+
+    same: set[str] = set()
+    async with get_sessionmaker()() as session:
+        for spec, chunks in plan:
+            rows = (
+                await session.scalars(
+                    select(PolicyNoticeChunk)
+                    .where(PolicyNoticeChunk.notice_id == spec.notice_id)
+                    .order_by(PolicyNoticeChunk.id)
+                )
+            ).all()
+            got = [(r.source_title, r.page, r.clause, r.content) for r in rows]
+            if (
+                rows
+                and got == chunk_rows(chunks)
+                and {r.embedding_model for r in rows} == {embedding_model}
+            ):
+                same.add(spec.notice_id)
+    return same
 
 
 # ---------------------------------------------------------------------------
@@ -310,13 +256,21 @@ async def embed_and_save(
     *,
     to_db: bool,
     to_cache: bool,
+    skip: frozenset[str] = frozenset(),
 ) -> int | None:
-    """공고별로 임베딩하고 저장한다. 실제 토큰 합계를 돌려준다(측정 불가면 None)."""
+    """공고별로 임베딩하고 저장한다. 실제 토큰 합계를 돌려준다(측정 불가면 None).
+
+    skip에 든 문서는 임베딩하지 않고 공고 행(제목·접수 상태 등)만 고친다. DB 저장일 때만 쓴다.
+    """
     price = PROVIDERS[embedder.provider].price_per_1m_usd
     today = date.today()
     total: int | None = 0
     all_vectors: list[list[float]] = []
     for spec, chunks in plan:
+        if spec.notice_id in skip:
+            await save(spec, None, [], embedder.model, today)
+            logger.info("%s: 청크가 DB와 같아 임베딩 건너뜀(공고 행만 갱신)", spec.notice_id)
+            continue
         result = await embedder.embed([c.embedding_text for c in chunks], kind="document")
         if to_db:
             await save(spec, chunks, result.vectors, embedder.model, today)
@@ -397,25 +351,7 @@ async def export_db_to_cache(plan: list[tuple[NoticeSpec, list[NoticeChunk]]]) -
     return path
 
 
-def main() -> None:
-    setup_logging()
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--pdf-dir", type=Path, required=True, help="공고문 PDF가 있는 폴더")
-    parser.add_argument("--dry-run", action="store_true", help="청크·토큰 수만 보고 끝낸다")
-    parser.add_argument("--dump", type=Path, help="청크를 JSONL로 저장(확인용, 커밋 금지)")
-    parser.add_argument(
-        "--store",
-        choices=["both", "db", "cache"],
-        default="both",
-        help="저장 위치: DB, 비교용 파일, 둘 다(기본)",
-    )
-    parser.add_argument(
-        "--export-db", action="store_true", help="DB 벡터를 비교용 파일로 꺼낸다(API 호출 없음)"
-    )
-    args = parser.parse_args()
-
-    plan = [(spec, build_chunks(spec, args.pdf_dir)) for spec in NOTICES]
-    all_texts = [c.embedding_text for _, chunks in plan for c in chunks]
+def log_plan(plan: list[tuple[NoticeSpec, list[NoticeChunk]]], samples: int) -> None:
     for spec, chunks in plan:
         sizes = [len(c.content) for c in chunks]
         logger.info(
@@ -426,12 +362,60 @@ def main() -> None:
             max(sizes, default=0),
             sum(c.clause is None for c in chunks),
         )
-    tokens = count_tokens(all_texts)
-    for provider, ps in PROVIDERS.items():
-        # Gemini 토크나이저와 달라 cl100k 기준 근사값이다
-        logger.info(
-            "예상 사용량 %s(%s): %s", provider, ps.model, cost_line(tokens, ps.price_per_1m_usd)
-        )
+        step = max(len(chunks) // max(samples, 1), 1)
+        for c in chunks[::step][:samples]:
+            head = c.content.replace("\n", " / ")[:120]
+            logger.info("    예시 [%s p.%s %s] %s", c.source_title, c.page, c.clause, head)
+
+
+async def check_unchanged(
+    plan: list[tuple[NoticeSpec, list[NoticeChunk]]], embedding_model: str
+) -> set[str]:
+    from app.db.session import dispose_engine
+
+    try:
+        return await unchanged_notices(plan, embedding_model)
+    finally:
+        await dispose_engine()
+
+
+def main() -> None:
+    setup_logging()
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--source-dir",
+        "--pdf-dir",
+        dest="source_dirs",
+        type=Path,
+        action="append",
+        required=True,
+        help="원본 문서 폴더(여러 번 가능)",
+    )
+    parser.add_argument(
+        "--only", nargs="*", help="이 접두사로 시작하는 notice_id만(예: GUIDE_ SH_)"
+    )
+    parser.add_argument("--dry-run", action="store_true", help="청크·예시·예상 금액만 보고 끝낸다")
+    parser.add_argument("--samples", type=int, default=SAMPLE_CHUNKS, help="문서별 청크 예시 수")
+    parser.add_argument("--force", action="store_true", help="DB와 같은 문서도 다시 임베딩한다")
+    parser.add_argument("--dump", type=Path, help="청크를 JSONL로 저장(확인용, 커밋 금지)")
+    parser.add_argument(
+        "--store",
+        choices=["db", "cache", "both"],
+        default="db",
+        help="저장 위치: DB(기본), 비교용 파일, 둘 다",
+    )
+    parser.add_argument(
+        "--export-db", action="store_true", help="DB 벡터를 비교용 파일로 꺼낸다(API 호출 없음)"
+    )
+    args = parser.parse_args()
+
+    specs = tuple(
+        s for s in NOTICES if not args.only or any(s.notice_id.startswith(o) for o in args.only)
+    )
+    plan, missing = build_plan(specs, args.source_dirs)
+    for line in missing:
+        logger.warning("원본 파일이 없어 건너뜀 - %s", line)
+    log_plan(plan, args.samples)
 
     if args.dump:
         with args.dump.open("w", encoding="utf-8") as f:
@@ -440,11 +424,33 @@ def main() -> None:
                     f.write(json.dumps(asdict(c), ensure_ascii=False) + "\n")
         logger.info("청크를 %s에 저장", args.dump)
 
-    if args.dry_run:
-        return
     if args.export_db:
         path = asyncio.run(export_db_to_cache(plan))
         logger.info("DB 벡터를 %s에 저장 (API 호출 없음)", path)
+        return
+
+    model = PROVIDERS[next(iter(PROVIDERS))].model
+    skip: set[str] = set()
+    if args.store == "db" and not args.force:
+        try:
+            skip = asyncio.run(check_unchanged(plan, model))
+        except Exception as e:  # DB가 없으면 전부 새로 넣는 것으로 본다
+            logger.warning("DB와 비교하지 못해 전부 임베딩하는 것으로 계산한다: %s", e)
+    todo = [(s, c) for s, c in plan if s.notice_id not in skip]
+    if skip:
+        logger.info("DB와 같아 임베딩하지 않을 문서 %d개: %s", len(skip), ", ".join(sorted(skip)))
+    tokens = count_tokens([c.embedding_text for _, chunks in todo for c in chunks])
+    for provider, ps in PROVIDERS.items():
+        # Gemini 토크나이저와 달라 cl100k 기준 근사값이다
+        logger.info(
+            "임베딩할 문서 %d개, 예상 사용량 %s(%s): %s",
+            len(todo),
+            provider,
+            ps.model,
+            cost_line(tokens, ps.price_per_1m_usd),
+        )
+
+    if args.dry_run:
         return
     embedder = make_embedder()
     total = asyncio.run(
@@ -453,6 +459,7 @@ def main() -> None:
             embedder,
             to_db=args.store in ("both", "db"),
             to_cache=args.store in ("both", "cache"),
+            skip=frozenset(skip),
         )
     )
     price = PROVIDERS[embedder.provider].price_per_1m_usd

@@ -58,6 +58,7 @@
 5. 서울 전체 공고(`district` NULL)는 구마다 반복하지 않고 마지막에 한 묶음(최대 3건, 같은 대체 규칙)으로 넣는다
 6. `district_codes`가 비면 모집 중 공고가 있는 구만 코드순으로 보여 주고, 구별 최근 공고 대체는 하지 않는다
 7. 결과 순서: 요청한 구 순서 → 서울 전체
+8. 서울주거포털 정책 안내 페이지(`notice_id`가 `GUIDE_`로 시작)는 공고가 아니라서 목록에서 뺀다(ai #52)
 
 `SEARCH_PASSAGES`:
 
@@ -66,8 +67,14 @@
 3. 상위 원문 문단과 출처 반환
 4. 근거가 없으면 `NO_RESULT`
 
+검색 대상 문서(ai #52, 목록은 `app/domains/policy/batch/sources.yaml`):
+
+- 공고문: 서울시·국토부 청년월세, SH·LH 서울 공고. 원문 PDF는 사람이 받는다(SH·LH는 robots.txt로 봇 수집 금지)
+- 서울주거포털 정책 안내 페이지: `notice_id`가 `GUIDE_`, 출처 문서명(`source_title`)이 `[포털 안내] `로 시작한다. 안내와 공고문 내용이 다르면 공고문을 우선해 답한다
+- 쪽 번호가 없는 문서(안내 페이지 md, hwpx)는 `page`가 `null`이다
+
 - `rule_version`: 사용하지 않으면 `null`
-- `data_version`: 목록은 `notices:<가장 최근 수집일 YYYY-MM-DD>`(공고 없으면 `null`), 검색은 `<청크 버전>:<임베딩 모델>`(예: `chunk-v1:text-embedding-3-small`)
+- `data_version`: 목록은 `notices:<가장 최근 수집일 YYYY-MM-DD>`(공고 없으면 `null`), 검색은 `<청크 버전>:<임베딩 모델>`(예: `chunk-v1:gemini-embedding-001`)
 
 ## 6. ToolResult 출력
 
