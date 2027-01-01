@@ -13,6 +13,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agent.llm_log import classify_error, record_fallback
+
 logger = logging.getLogger(__name__)
 
 
@@ -243,6 +245,7 @@ def classify_task(text: str) -> TaskName | None:
 async def extract_intent(text: str, llm: IntentLLM | None) -> Intent:
     """LLM으로 의도와 조건을 뽑는다. LLM이 없거나 실패하면 키워드로 의도만 고른다."""
     if llm is None:
+        record_fallback("NO_KEY")
         return Intent(task=classify_task(text), slots=[])
     try:
         return await llm(text)
@@ -250,4 +253,5 @@ async def extract_intent(text: str, llm: IntentLLM | None) -> Intent:
     except Exception as exc:
         # 예외 종류만 남긴다. 메시지에는 사용자 문장이 들어갈 수 있다(common.md 6절)
         logger.warning("의도 분석 LLM 실패, 키워드로 분류: %s", type(exc).__name__)
+        record_fallback(classify_error(exc))
         return Intent(task=classify_task(text), slots=[])

@@ -10,7 +10,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -26,6 +26,16 @@ class Settings(BaseSettings):
     app_env: Literal["local", "dev", "prod"] = "local"
     debug: bool = False
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    # 어느 배포에서 나온 기록인지 구분한다. 턴 trace에 남긴다(ai#33). 비우면 null이다
+    test_round: int | None = None  # 외부 테스트 회차
+    app_version: str | None = None  # 배포한 이미지 태그
+
+    @field_validator("test_round", mode="before")
+    @classmethod
+    def _empty_is_none(cls, value: object) -> object:
+        """compose가 값이 없으면 빈 글자를 넘긴다. 그것 때문에 서버가 안 켜지면 안 된다."""
+        return None if value == "" else value
 
     # PostgreSQL (jipge-infra Docker 기준, AI 전용 계정·스키마 jipge_ai)
     db_host: str = "localhost"
