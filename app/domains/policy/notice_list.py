@@ -3,7 +3,8 @@
 REQ-028, D-29, D-31, 명세 docs/tools/policy_search_notices.md 5절.
 
 - 구를 중복 제거하고, 구마다 모집 중이거나 30일 안에 시작하는 공고를
-  최대 3건 마감 임박순으로 고른다.
+  최대 3건(서울 전체 묶음은 5건) 고른다. 판정 대상 청년 정책 공고(policy_id 있음)를
+  먼저, 그다음 마감 임박순이다.
 - 그런 공고가 없는 구는 가장 최근 공고 1건과
   다음 모집 예상 달(공고일의 다음 해 같은 달)을 보여 준다.
 - 서울 전체 공고(district가 NULL)는 구마다 반복하지 않고 한 묶음으로 한 번만 넣는다.
@@ -24,6 +25,8 @@ from app.domains.policy.schemas import ApplicationStatus, Notice
 
 # D-29
 MAX_PER_DISTRICT = 3
+# 서울 전체 공고(district NULL) 묶음. SH·LH 공고가 대부분 여기에 모여 구별보다 많이 보여 준다
+MAX_SEOUL_WIDE = 5
 UPCOMING_WINDOW_DAYS = 30
 
 
@@ -112,8 +115,12 @@ def _is_active(row: NoticeRow, status: ApplicationStatus, today: date) -> bool:
 
 
 def _deadline_key(row: NoticeRow) -> tuple:
-    """마감 임박순. 마감일이 없는 공고(상시 모집 등)는 뒤로, 같으면 시작일·ID순."""
+    """판정 대상 청년 정책 공고(policy_id 있음) 먼저, 그다음 마감 임박순.
+
+    마감일이 없는 공고(상시 모집 등)는 뒤로, 같으면 시작일·ID순.
+    """
     return (
+        row.policy_id is None,
         row.apply_end is None,
         row.apply_end or date.max,
         row.apply_start or date.max,
@@ -181,7 +188,7 @@ def build_notice_list(
         if active:
             outcome.notices.extend(
                 _to_notice(r, statuses[r.notice_id], previous=False, today=today)
-                for r in active[:MAX_PER_DISTRICT]
+                for r in active[: MAX_PER_DISTRICT if group is not None else MAX_SEOUL_WIDE]
             )
             continue
         if group is not None and not fallback_for_districts:
