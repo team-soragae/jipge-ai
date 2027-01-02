@@ -96,24 +96,19 @@ def compose_notice_answer(answer: str, passages: list[dict[str, Any]]) -> str:
 
 
 def point_to_source(passages: list[dict[str, Any]]) -> str:
-    """LLM 답을 쓸 수 없을 때 어느 문서의 몇 쪽을 보면 되는지 알린다."""
+    """LLM 답을 쓸 수 없을 때 어느 문서를 보면 되는지 알린다."""
     return f"{NO_SUMMARY_TEXT}\n\n{list_sources(passages)}"
 
 
 def list_sources(passages: list[dict[str, Any]]) -> str:
-    """문서 이름, 쪽, 링크를 적는다. 한 공고의 문서들은 링크가 같을 수 있어 링크마다 묶는다."""
-    links: dict[str, dict[str, set[int]]] = {}
+    """문서 이름과 링크를 적는다. 한 공고의 문서들은 링크가 같을 수 있어 링크마다 묶는다."""
+    links: dict[str, list[str]] = {}
     for passage in passages:
-        pages = links.setdefault(passage["url"], {}).setdefault(name_document(passage), set())
-        if passage["page"] is not None:
-            pages.add(passage["page"])
+        names = links.setdefault(passage["url"], [])
+        if (name := name_document(passage)) not in names:
+            names.append(name)
     return "\n".join(
-        "\n".join(
-            f"출처: {', '.join([name, *(f'{page}쪽' for page in sorted(pages))])}"
-            for name, pages in documents.items()
-        )
-        + f"\n{url}"
-        for url, documents in links.items()
+        line for url, names in links.items() for line in (*(f"출처: {n}" for n in names), url)
     )
 
 

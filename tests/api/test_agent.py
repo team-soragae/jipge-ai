@@ -1128,7 +1128,7 @@ async def test_notice_answer_points_to_source_without_summary(
     await run_message(TURN, "행복주택 공고 신청 자격 알려 줘")
     [answer] = run_turn_calls["answer"]
     assert answer.startswith(NO_SUMMARY_TEXT)
-    assert f"{NOTICE_TITLE}, 3쪽" in answer
+    assert f"출처: {NOTICE_TITLE}\n" in answer
     assert "만 19세" not in answer
     assert run_turn_calls["events"][-1][0] == "done"
 
