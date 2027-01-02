@@ -1,6 +1,6 @@
 """공고 내용 질문("행복주택 소득 기준이 뭐야?") 처리. (Part: 에이전트 / 담당: 소민)
 
-Tool이 찾은 공고 문단을 LLM이 짧게 요약하고(notice_llm.py), 원문 링크는 코드가 붙인다.
+Tool이 찾은 공고 문단을 LLM이 짧게 요약하고(notice_llm.py), 출처는 코드가 붙인다.
 답변 규칙은 docs/agent/prompt-policy.md 5.2절을 따른다.
 카드와 저장 결과는 만들지 않는다(공통 계약 7.4절).
 """
@@ -29,8 +29,7 @@ CARD_COUNT = re.compile(r"^공고 \d+건: ")
 NO_PASSAGE_TEXT = (
     "공고 자료에서 관련 내용을 찾지 못했어요. 공고 카드에서 제목을 누르면 원문을 볼 수 있어요."
 )
-NO_SUMMARY_TEXT = "답을 짧게 정리하지 못했어요. 아래 원문에서 확인해 주세요."
-GUIDE_NOTE = "안내 페이지의 내용이 공고문과 다르면 공고문을 따라 주세요."
+NO_SUMMARY_TEXT = "답을 짧게 정리하지 못했어요. 아래 출처에서 확인해 주세요."
 
 
 def points_to_notice(text: str) -> bool:
@@ -92,33 +91,30 @@ def choose_passages(result: dict[str, Any], title: str | None) -> list[dict[str,
 
 
 def compose_notice_answer(answer: str, passages: list[dict[str, Any]]) -> str:
-    """LLM의 짧은 답 뒤에 원문 링크를 붙인다. passages는 답에 쓴 문단이다."""
-    links = dict.fromkeys(passage["url"] for passage in passages)  # 같은 문서는 한 번만 쓴다
-    return _add_guide_note(
-        [INLINE_ITEM.sub("\n- ", answer.strip())],
-        [f"원문: {url}" for url in links],
-        passages,
-    )
+    """LLM의 짧은 답 뒤에 출처를 붙인다. passages는 답에 쓴 문단이다."""
+    return INLINE_ITEM.sub("\n- ", answer.strip()) + "\n\n" + list_sources(passages)
 
 
 def point_to_source(passages: list[dict[str, Any]]) -> str:
     """LLM 답을 쓸 수 없을 때 어느 문서의 몇 쪽을 보면 되는지 알린다."""
-    pages: dict[tuple[str, str], list[int]] = {}
+    return f"{NO_SUMMARY_TEXT}\n\n{list_sources(passages)}"
+
+
+def list_sources(passages: list[dict[str, Any]]) -> str:
+    """문서 이름, 쪽, 링크를 적는다. 한 공고의 문서들은 링크가 같을 수 있어 링크마다 묶는다."""
+    links: dict[str, dict[str, set[int]]] = {}
     for passage in passages:
-        found = pages.setdefault((passage["source_title"], passage["url"]), [])
-        if passage["page"] is not None and passage["page"] not in found:
-            found.append(passage["page"])
-    sources = [
-        f"원문: {', '.join([name, *(f'{page}쪽' for page in found)])}\n{url}"
-        for (name, url), found in pages.items()
-    ]
-    return _add_guide_note([NO_SUMMARY_TEXT], sources, passages)
-
-
-def _add_guide_note(texts: list[str], sources: list[str], passages: list[dict[str, Any]]) -> str:
-    if any(map(_is_guide, passages)):
-        texts = [*texts, GUIDE_NOTE]
-    return "\n\n".join([*texts, "\n".join(sources)])
+        pages = links.setdefault(passage["url"], {}).setdefault(name_document(passage), set())
+        if passage["page"] is not None:
+            pages.add(passage["page"])
+    return "\n".join(
+        "\n".join(
+            f"출처: {', '.join([name, *(f'{page}쪽' for page in sorted(pages))])}"
+            for name, pages in documents.items()
+        )
+        + f"\n{url}"
+        for url, documents in links.items()
+    )
 
 
 def _page_of(passage: dict[str, Any]) -> tuple[str, str, int | None]:
@@ -126,7 +122,7 @@ def _page_of(passage: dict[str, Any]) -> tuple[str, str, int | None]:
 
 
 def name_document(passage: dict[str, Any]) -> str:
-    """LLM에 알려 줄 문서 이름. "[포털 안내] 행복주택" → "행복주택 안내 페이지"."""
+    """LLM과 사용자에게 보여 줄 문서 이름. "[포털 안내] 행복주택" → "행복주택 안내 페이지"."""
     title = passage["source_title"]
     return f"{GUIDE_TITLE.sub('', title)} 안내 페이지" if _is_guide(passage) else title
 

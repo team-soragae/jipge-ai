@@ -13,7 +13,6 @@ from app.agent import tool_runner
 from app.agent.cards import build_notice_card
 from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.agent.notice_text import (
-    GUIDE_NOTE,
     NO_SUMMARY_TEXT,
     ask_which_notice,
     choose_passages,
@@ -159,9 +158,19 @@ def test_guide_has_no_page_to_share() -> None:
 
 
 def test_answer_has_each_link_once() -> None:
-    other = passage(url="https://example.com/2")
-    answer = compose_notice_answer(" 요약이에요. ", [passage(), passage(page=5), other])
-    assert answer == ("요약이에요.\n\n원문: https://example.com/1\n원문: https://example.com/2")
+    other = passage("미리내집 공고", url="https://example.com/2")
+    answer = compose_notice_answer(" 요약이에요. ", [passage(page=5), passage(), other])
+    assert answer == (
+        "요약이에요.\n\n출처: 행복주택 공고문, 3쪽, 5쪽\nhttps://example.com/1\n"
+        "출처: 미리내집 공고문, 3쪽\nhttps://example.com/2"
+    )
+
+
+def test_documents_with_same_link_share_it() -> None:
+    answer = compose_notice_answer("요약", [passage(), passage(source_title="행복주택 FAQ")])
+    assert answer.endswith(
+        "출처: 행복주택 공고문, 3쪽\n출처: 행복주택 FAQ, 3쪽\nhttps://example.com/1"
+    )
 
 
 def test_list_written_in_one_line_is_split() -> None:
@@ -174,18 +183,17 @@ def test_document_name_tells_guide_page() -> None:
     assert name_document(passage()) == "행복주택 공고문"
 
 
-def test_guide_note_is_added_only_for_guide_page() -> None:
-    assert GUIDE_NOTE in compose_notice_answer("요약", [GUIDE])
-    assert GUIDE_NOTE in point_to_source([GUIDE])
-    assert GUIDE_NOTE not in compose_notice_answer("요약", [passage()])
+def test_source_tells_guide_page_without_page_number() -> None:
+    source = "출처: 행복주택 안내 페이지\nhttps://example.com/1"
+    assert compose_notice_answer("요약", [GUIDE]) == f"요약\n\n{source}"
+    assert point_to_source([GUIDE]) == f"{NO_SUMMARY_TEXT}\n\n{source}"
 
 
 def test_source_guide_shows_pages_but_not_passage_text() -> None:
     answer = point_to_source([passage(page=25), passage(page=22), passage(page=25)])
     assert answer == (
-        f"{NO_SUMMARY_TEXT}\n\n원문: 행복주택 공고문, 25쪽, 22쪽\nhttps://example.com/1"
+        f"{NO_SUMMARY_TEXT}\n\n출처: 행복주택 공고문, 22쪽, 25쪽\nhttps://example.com/1"
     )
-    assert "None" not in point_to_source([GUIDE])
 
 
 class FakeSearchTool:
