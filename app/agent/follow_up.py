@@ -37,9 +37,12 @@ def last_card(recent_messages: list[dict[str, Any]] | None) -> dict[str, Any] | 
 
 
 def follows_region_card(recent_messages: list[dict[str, Any]] | None) -> bool:
-    """마지막으로 보낸 카드가 지역추천인지 본다."""
-    last = last_card(recent_messages)
-    return last is not None and last["type"] == "RegionRecommendationCard"
+    """카드를 보낸 마지막 답변에 지역추천이 있는지 본다. 추천과 공고를 함께 보냈을 수도 있다."""
+    for message in reversed(recent_messages or []):
+        types = [component["type"] for component in message.get("components") or []]
+        if types:
+            return "RegionRecommendationCard" in types
+    return False
 
 
 def repeats_notice_card(recent_messages: list[dict[str, Any]] | None, card: dict[str, Any]) -> bool:

@@ -5,8 +5,9 @@
 """
 
 # v1은 2026-12-29 비교셋 34문장으로 모델을 고를 때 쓴 프롬프트다
-# v2는 ASK_RISK_REPORT 설명과 등기부 구분 규칙만 바꿨다(ai#26)
-INTENT_PROMPT_VERSION = "v2"
+# v2는 ASK_RISK_REPORT 설명과 등기부 구분 규칙만 바꿨다(ai#26). v3~v5는 시험만 하고 쓰지 않았다
+# v6은 v2 문장을 그대로 두고 맨 뒤에 함께 요청한 작업(extra_tasks) 규칙만 더했다(ai#30)
+INTENT_PROMPT_VERSION = "v6"
 INTENT_PROMPT = """너는 청년 주거 서비스의 의도 분류기다.
 사용자 문장을 읽고, 사용자가 원하는 작업을 아래 목록에서 하나만 고른다. 질문에 답하지는 않는다.
 
@@ -41,7 +42,12 @@ ASK_RISK_REPORT: 위험분석 결과나 보고서의 내용을 묻거나, 계약
 
 예: "연봉 3600만 원인데 내년에 4000만 원이 되면 어떻게 돼?"
 conditions / income.householdMonthlyKrw / 3600 / MANWON / YEAR
-whatIf / income.householdMonthlyKrw / 4000 / MANWON / YEAR"""
+whatIf / income.householdMonthlyKrw / 4000 / MANWON / YEAR
+
+[함께 요청한 작업]
+- task에는 작업을 하나만 넣는다. 한 문장에서 목록의 작업을 둘 이상 요청했을 때만 나머지를 extra_tasks에 넣는다. 하나만 요청했으면 extra_tasks는 빈 목록이다.
+- 동네 추천과 공고 찾기를 함께 요청하면 task는 RECOMMEND_REGIONS, extra_tasks는 FIND_NOTICES다.
+- 배경이나 조건으로만 말한 것, 하지 말라고 한 것은 요청이 아니다. extra_tasks에 넣지 않는다."""
 
 # 답변 규칙은 docs/agent/prompt-policy.md 5.1절이다. 등급, 이유, 확인할 일, 출처, 고지는 코드가 붙인다
 REPORT_PROMPT_VERSION = "v4"

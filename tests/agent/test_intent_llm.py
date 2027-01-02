@@ -33,9 +33,14 @@ def test_prompt_is_the_evaluated_one() -> None:
     """평가한 프롬프트와 글자까지 같은지 본다. 고쳤다면 다시 평가하고 버전과 값을 함께 바꾼다."""
     digest = hashlib.sha256(INTENT_PROMPT.encode()).hexdigest()
     assert (INTENT_PROMPT_VERSION, digest) == (
-        "v2",
-        "f9fe1a7e9bce058f2ddc958dc0d153704f5c8abde19f1d9eead0cebbbb775c33",
+        "v6",
+        "33deee02e1e6020794ee21e577b30fec2f140a9d1cd8587a79d997c91f926535",
     )
+
+
+def test_extra_tasks_is_the_last_field() -> None:
+    """모델은 칸을 차례로 채운다. slots 앞에 두면 말한 구를 빠뜨리는 일이 있었다(ai#30 비교)."""
+    assert list(Intent.model_json_schema()["properties"]) == ["task", "slots", "extra_tasks"]
 
 
 @pytest.mark.anyio

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from httpx import Response
 
 from app.agent import tool_runner
+from app.agent.chain import NO_REGION_TEXT, NOTICES_FAILED_TEXT, WAIT_REGION_TEXT
 from app.agent.follow_up import SAME_NOTICES_TEXT
 from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.agent.llm_limit import LLMCallLimitError
@@ -1407,3 +1408,121 @@ async def test_llm_failure_uses_fixed_answer(run_turn_calls, report_llm, error) 
     await run_message(REPORT_TURN, "근저당 괜찮아?")
     assert REPORT_DATA["summary"] in run_turn_calls["answer"][0]
     assert run_turn_calls["events"][-1][0] == "done"
+
+
+# ---------------------------------------------------------------------------
+# 지역추천 → 공고 찾기: 추천한 동네의 구로 공고를 찾는다 (Refs #30, REQ-022, REQ-028)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def linked(run_turn_calls, monkeypatch) -> dict[str, Any]:
+    """추천과 공고를 함께 요청한 문장. setup으로 추천 결과와 공고 오류를 바꾼다."""
+    setup: dict[str, Any] = {"regions": None, "notice_error": None, "notice_inputs": []}
+    housing = load_mock_result("housing_recommend_regions")
+
+    class FakeHousing:
+        args_schema = get_tool("housing_recommend_regions").args_schema
+
+        async def ainvoke(self, tool_input: dict[str, Any]) -> ToolResult[Any]:
+            if setup["regions"] is None:
+                return ToolResult[Any](**housing)
+            data = {**housing["data"], "regions": setup["regions"]}
+            return ToolResult[Any](**{**housing, "status": "NO_RESULT", "data": data})
+
+    class FakeNotices:
+        args_schema = get_tool("policy_search_notices").args_schema
+
+        async def ainvoke(self, tool_input: dict[str, Any]) -> ToolResult[Any]:
+            setup["notice_inputs"].append(tool_input)
+            if setup["notice_error"]:
+                raise setup["notice_error"]
+            basis = {"evaluation_date": tool_input["execution_context"]["evaluation_date"]}
+            data = {"notices": [], "passages": []}
+            empty = {"missing_fields": [], "warnings": [], "assumptions": []}
+            versions = {"rule_version": None, "data_version": None}
+            return ToolResult[Any](status="NO_RESULT", data=data, basis=basis, **empty, **versions)
+
+    async def llm(text: str) -> Intent:
+        # 공고를 먼저 말한 문장이다. 그래도 추천을 먼저 실행해야 한다
+        return Intent(
+            task=TaskName.FIND_NOTICES, extra_tasks=[TaskName.RECOMMEND_REGIONS], slots=[]
+        )
+
+    fakes = {"housing_recommend_regions": FakeHousing(), "policy_search_notices": FakeNotices()}
+    monkeypatch.setattr(tool_runner, "get_tool", fakes.__getitem__)
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+    return setup
+
+
+def card_types(calls: dict[str, list[Any]]) -> list[str]:
+    return [data["type"] for event, data in calls["events"] if event == "card"]
+
+
+@pytest.mark.anyio
+async def test_notices_are_found_in_recommended_districts(run_turn_calls, linked) -> None:
+    """추천한 동네의 구를 겹치지 않게 넘긴다. 카드 2개와 결과 2개를 같은 순서로 저장한다."""
+    await run_message({**TURN, "state": READY_STATE}, "공고 찾아줘. 동네도 추천해주고")
+
+    # 목업의 동네 3개는 모두 동대문구다
+    assert [item["district_codes"] for item in linked["notice_inputs"]] == [["11230"]]
+    assert card_types(run_turn_calls) == [REGION_CARD, "NoticeListCard"]
+    [results] = run_turn_calls["results"]
+    assert [item["tool"] for item in results] == ["recommend_regions", "search_notices"]
+    assert "동대문구의 공고도 찾아봤어요" in run_turn_calls["answer"][0]
+    # 추천한 구를 사용자가 말한 희망 지역으로 저장하지 않는다
+    assert run_turn_calls["state"] == [READY_STATE]
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error", [ExternalAPIError("DB 장애"), RuntimeError("예상 못한 오류")])
+async def test_region_card_stays_when_notices_fail(run_turn_calls, linked, error) -> None:
+    """공고만 실패하면 추천은 그대로 저장하고, 공고를 찾지 못했다고 알린다."""
+    linked["notice_error"] = error
+
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천하고 공고도 찾아줘")
+
+    assert card_types(run_turn_calls) == [REGION_CARD]
+    [results] = run_turn_calls["results"]
+    assert [item["tool"] for item in results] == ["recommend_regions"]
+    assert NOTICES_FAILED_TEXT in run_turn_calls["answer"][0]
+    assert run_turn_calls["fail"] == []
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+async def test_notices_are_not_searched_without_region(run_turn_calls, linked) -> None:
+    """추천 결과가 없으면 서울 전체로 넓혀 찾지 않는다(agent-runtime 6절)."""
+    linked["regions"] = []
+
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천하고 공고도 찾아줘")
+
+    assert linked["notice_inputs"] == []
+    assert card_types(run_turn_calls) == [REGION_CARD]
+    assert NO_REGION_TEXT in run_turn_calls["answer"][0]
+
+
+@pytest.mark.anyio
+async def test_missing_condition_is_asked_before_notices(run_turn_calls, linked) -> None:
+    """추천 조건이 부족하면 조건을 묻고, 공고는 아직 찾지 않았다고 알린다."""
+    await run_message(TURN, "동네 추천하고 공고도 찾아줘")
+
+    assert linked["notice_inputs"] == []
+    assert card_types(run_turn_calls) == []
+    assert WAIT_REGION_TEXT in run_turn_calls["answer"][0]
+    assert run_turn_calls["state"][0]["pendingQuestion"]["task"] == "RECOMMEND_REGIONS"
+
+
+@pytest.mark.anyio
+async def test_unlinked_request_is_told(run_turn_calls, monkeypatch) -> None:
+    """아직 잇지 못하는 작업을 말없이 빠뜨리지 않는다."""
+
+    async def llm(text: str) -> Intent:
+        extra = [TaskName.JUDGE_ELIGIBILITY]
+        return Intent(task=TaskName.RECOMMEND_REGIONS, extra_tasks=extra, slots=[])
+
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천하고 지원금도 알려줘")
+
+    assert card_types(run_turn_calls) == [REGION_CARD]
+    assert "지원정책 자격 확인" in run_turn_calls["answer"][0]

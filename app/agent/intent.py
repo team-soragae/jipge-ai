@@ -104,6 +104,12 @@ class Intent(BaseModel):
         description="사용자가 말한 조건. 말하지 않은 조건은 넣지 않는다. "
         "값이 여러 개면 하나씩 나눈다"
     )
+    # 맨 뒤에 둔다. slots 앞에 두면 말한 구를 빠뜨리는 일이 있었다(ai#30 비교)
+    # 빠뜨리면 "없음"으로 본다. 하나만 실행하고 끝나므로 키워드 분류로 넘기는 것보다 낫다
+    extra_tasks: list[TaskName] = Field(
+        default_factory=list,
+        description="같은 문장에서 task와 함께 요청한 나머지 작업. 하나만 요청했으면 빈 목록",
+    )
 
 
 # 문장을 받아 await하면 Intent가 나오는 함수

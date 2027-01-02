@@ -78,6 +78,12 @@ def test_continue_region(
     assert continue_region(Intent(task=task, slots=slots)).task == expected
 
 
+def test_region_card_sent_with_notices_is_followed() -> None:
+    """추천과 공고 카드를 함께 보낸 뒤에도 "월세는 50으로"를 추천으로 이어 간다."""
+    both = [{"type": "RegionRecommendationCard"}, {"type": "NoticeListCard"}]
+    assert follows_region_card([{"role": "ASSISTANT", "components": both}])
+
+
 @pytest.mark.parametrize(
     "text, task, slot, asks",
     [
