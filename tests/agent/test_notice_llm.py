@@ -104,6 +104,37 @@ def test_bracketed_money_in_notice_passes() -> None:
     check_answer(answer("자산은 24,500만원 이하예요.", 2), PASSAGES)
 
 
+INCOME_TABLE = "가구당 월평균소득의 100퍼센트\n1인 가구 4,576,036 6,452,897"
+ASSET_TABLE = "총자산가액(만원) | 자동차가액(만원)\n25,100 | 4,542"
+RENT_TABLE = "임대보증금(천원) 월임대료(원)\n36,750 162,000"  # 단위가 섞여 있다
+
+
+@pytest.mark.parametrize(
+    ("text", "table"),
+    [
+        ("1인 가구는 4,576,036원 이하예요.", INCOME_TABLE),
+        ("총자산 25,100만원, 자동차 4,542만 원 이하예요.", ASSET_TABLE),
+    ],
+)
+def test_table_money_with_clear_unit_passes(text: str, table: str) -> None:
+    check_answer(answer(text), [passage(table)])
+
+
+@pytest.mark.parametrize(
+    ("text", "table"),
+    [
+        ("1인 가구는 4,576,036만원 이하예요.", INCOME_TABLE),
+        ("1인 가구는 4,576,037원 이하예요.", INCOME_TABLE),
+        ("총자산 25,100원 이하예요.", ASSET_TABLE),
+        ("총자산 25,100원 이하예요.", "총자산가액 25,100"),  # 단위를 알 수 없다
+        ("월세는 162,000천원이에요.", RENT_TABLE),
+    ],
+)
+def test_table_money_with_wrong_or_unclear_unit_is_rejected(text: str, table: str) -> None:
+    with pytest.raises(ValueError, match="UNKNOWN_MONEY"):
+        check_answer(answer(text), [passage(table)])
+
+
 @pytest.mark.parametrize(
     ("result", "expected"),
     [

@@ -38,6 +38,12 @@ MONEY = re.compile(
 PERCENT = re.compile(rf"{_NUMBER}[ \t]*(?:%p?|퍼센트)")
 # 공고문의 "(24,500)만원"
 BRACKETED = re.compile(rf"\(({_NUMBER})\)(?=[ \t]*(?:억|만|천|원))")
+# 표에서 단위 없이 적힌 금액 "4,576,036"과, 단위를 따로 적은 머리글 "총자산가액(만원)"
+BARE_MONEY = re.compile(
+    r"(?<![\d,.])\d{1,3}(?:,\d{3})+(?![\d,.]*\d)(?![ \t]*(?:억|만|천|백|원|%|퍼센트))"
+)
+UNIT_HEADER = re.compile(r"\(\s*(?:단위\s*:?\s*)?(원|천원|만원|백만원)\s*\)")
+MIN_BARE_WON = 1_000_000  # 단위 표시가 없을 때 원으로 볼 금액. 이보다 작으면 만원일 수 있다
 # "2순위", "2,3순위", "1·2순위"
 RANK = re.compile(r"(\d(?:\s*[,·~]\s*\d)*)\s*순위")
 LINK = re.compile(r"https?://|www\.")
@@ -99,7 +105,8 @@ def check_answer(result: NoticeAnswer, passages: list[dict[str, Any]]) -> None:
     if set(result.ranks) - _ranks(source):
         raise ValueError("UNKNOWN_RANK")
     source = BRACKETED.sub(r"\1", source)
-    if _find(MONEY, result.answer) - _find(MONEY, source):
+    in_tables = {money for p in chosen for money in _table_money(p["content"])}
+    if _find(MONEY, result.answer) - _find(MONEY, source) - in_tables:
         raise ValueError("UNKNOWN_MONEY")
     if _find(PERCENT, result.answer) - _find(PERCENT, source):
         raise ValueError("UNKNOWN_PERCENT")
@@ -130,6 +137,22 @@ def _find(pattern: re.Pattern[str], text: str) -> set[str]:
         re.sub(r"[,\s]", "", found).replace("퍼센트", "%").removesuffix("원")
         for found in pattern.findall(text)
     }
+
+
+def _table_money(text: str) -> set[str]:
+    """표에 단위 없이 적힌 금액에 단위를 붙여 모은다. 단위가 분명하지 않으면 모으지 않는다.
+
+    머리글의 단위가 하나면 그 단위다. 여럿이면 어느 칸의 단위인지 알 수 없다.
+    머리글이 없으면 백만이 넘는 금액만 원으로 본다.
+    """
+    numbers = {found.replace(",", "") for found in BARE_MONEY.findall(text)}
+    units = set(UNIT_HEADER.findall(text))
+    if len(units) > 1:
+        return set()
+    if units:
+        unit = units.pop().removesuffix("원")
+        return {f"{number}{unit}" for number in numbers}
+    return {number for number in numbers if int(number) >= MIN_BARE_WON}
 
 
 def _numbers(text: str) -> set[int]:
