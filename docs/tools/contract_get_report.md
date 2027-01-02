@@ -56,7 +56,7 @@
 
 등기부 주소가 계약할 집과 다르면(`ADDRESS_MATCH`가 `SIGNAL`) 어떤 섹션을 골라도 그 항목을 함께 돌려준다. 다른 집의 등기를 계약할 집의 것처럼 답하지 않게 하기 위해서다. 이때 등기부 항목의 `explanation`에는 계약할 집의 내용이 아닐 수 있다는 문장을, 계산된 보증금 비율에는 정확하지 않은 결과라는 문장을 붙인다.
 
-위험 신호가 없는 항목은 고르지 않으면 이름만 `summary`에 적는다. 섹션을 고르지 않아도 "압류는 없어?"에 답할 수 있다.
+`summary`에는 위험 신호가 있는 항목, 확인이 필요한 항목, 위험 신호가 없는 항목의 이름을 함께 적는다. 섹션을 고르지 않아도 "압류는 없어?"에 답할 수 있고, 압류만 물어도 가압류가 있다는 것을 알 수 있다.
 
 ## 5. 처리 규칙과 버전
 
@@ -89,13 +89,13 @@
 | `source_result_id` | `str` | 조회한 기존 `analysis_results.id`. 새 결과 ID가 아니다 |
 | `address_masked` | `str\|null` | 시군구와 도로명. 예: `마포구 월드컵로`. 찾지 못하면 `null` |
 | `overall_level`, `overall_level_label` | `str` | 전체 등급과 화면 문구 |
-| `summary` | `str` | 보고서의 요약 문장과 위험 신호가 없는 항목의 이름 |
+| `summary` | `str` | 보고서의 요약 문장, 등급별 항목 이름, 언제 기준인지(등기부 발급일·분석일) |
 | `report_created_at` | `datetime` | 분석 시각(한국 시간) |
 | `findings` | `list[ReportFinding]` | 고른 항목. 섹션을 비우면 문제가 된 항목 전부. 주소가 다르면 `ADDRESS_MATCH`도 항상 |
 | `unchecked_items` | `list[str]` | `UNCHECKED_ITEMS`를 고르거나 섹션을 비웠을 때. 아니면 `[]` |
 | `notices` | `list[str]` | 보고서의 고지 문구. 항상 있다 |
 
-`ReportFinding`: `code`, `title`, `level`, `level_label`, `reason_code`, `explanation`(이유 또는 계산식), `evidence[]`(`section`, `rank_no`, `registered_at`, `holder_masked`), `action`(권장 확인 조치, 없으면 `null`).
+`ReportFinding`: `code`, `title`, `level`, `level_label`, `reason_code`, `explanation`(이유 또는 계산식. 등기가 있으면 왜 조심해야 하는지도 적는다), `evidence[]`(`section`, `rank_no`, `registered_at`, `holder_masked`), `action`(권장 확인 조치, 없으면 `null`).
 
 등급 값은 OCR·위험분석 설계서 7.3절의 `NO_SIGNAL`·`CHECK_NEEDED`·`SIGNAL`이고, 항목에는 `UNKNOWN`(확인 불가)이 더 있다.
 
@@ -155,7 +155,7 @@
     "address_masked": "마포구 월드컵로",
     "overall_level": "CHECK_NEEDED",
     "overall_level_label": "확인 필요",
-    "summary": "위험 신호는 없지만 계약 전에 확인이 필요한 항목이 1건 있어요. 위험 신호가 없는 항목: 압류, 신탁",
+    "summary": "위험 신호는 없지만 계약 전에 확인이 필요한 항목이 1건 있어요. 확인이 필요한 항목: 근저당. 위험 신호가 없는 항목: 압류, 신탁. 위험 신호가 없다는 것이 문제가 없다는 보장은 아닙니다. 2026년 12월 30일에 발급한 등기부를 2026년 12월 31일에 분석한 결과입니다. 발급한 뒤에 바뀐 내용은 들어 있지 않으니, 계약 직전에 등기부를 다시 발급받아 확인하세요.",
     "report_created_at": "2026-12-31T14:00:00+09:00",
     "findings": [
       {
@@ -164,9 +164,9 @@
         "level": "CHECK_NEEDED",
         "level_label": "확인 필요",
         "reason_code": "CONTRACT_MORTGAGE_EXISTS",
-        "explanation": "등기부에 말소되지 않은 근저당 등기가 1건 있습니다. 채권최고액은 모두 240,000,000원입니다.",
+        "explanation": "등기부에 말소되지 않은 근저당 등기가 1건 있습니다. 채권최고액은 모두 240,000,000원입니다. 집이 경매로 넘어가고 근저당의 순위가 보증금보다 앞서면, 보증금을 다 돌려받지 못할 수 있습니다.",
         "evidence": [{"section": "을구", "rank_no": "1", "registered_at": "2021-03-02", "holder_masked": "○○은행"}],
-        "action": "채권최고액 기준이라 실제 대출 잔액은 더 적을 수 있습니다. 실제 잔액을 확인하세요."
+        "action": "채권최고액 기준이라 실제 대출 잔액은 더 적을 수 있습니다. 실제 잔액을 확인하세요. 집주인에게 금융기관의 대출 잔액 증명서를 보여 달라고 요청하세요."
       }
     ],
     "unchecked_items": [],

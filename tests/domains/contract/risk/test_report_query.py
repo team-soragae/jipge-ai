@@ -118,6 +118,8 @@ async def test_only_requested_finding_is_returned(spring) -> None:
     )
     assert finding.explanation == (
         "등기부에 말소되지 않은 근저당 등기가 1건 있습니다. 채권최고액은 모두 240,000,000원입니다."
+        " 집이 경매로 넘어가고 근저당의 순위가 보증금보다 앞서면,"
+        " 보증금을 다 돌려받지 못할 수 있습니다."
     )
     assert finding.evidence[0].model_dump() == {
         "section": "을구",
@@ -163,14 +165,15 @@ async def test_all_problems_are_returned_without_section(spring) -> None:
     assert result.data_version == saved["data_version"]
 
 
-def test_summary_names_items_without_signal() -> None:
+def test_summary_names_items_by_level() -> None:
     """고르지 않아도 없는 항목을 알 수 있다. 읽지 못한 항목(가압류)은 넣지 않는다."""
     saved = _saved()
     data = _answer(saved, "SUMMARY")
 
-    assert data.summary == (
+    assert data.summary.startswith(
         saved["data"]["summary_text"]
-        + " 위험 신호가 없는 항목: 경매개시결정, 가등기, 임차권등기, 신탁, 전세권"
+        + " 위험 신호가 있는 항목: 압류. 확인이 필요한 항목: 근저당, 보증금 비율."
+        " 위험 신호가 없는 항목: 경매개시결정, 가등기, 임차권등기, 신탁, 전세권."
     )
     assert data.findings == [] and data.unchecked_items == []
 
@@ -241,7 +244,7 @@ def test_unknown_amounts_are_not_shown_as_zero() -> None:
         _answer(saved, section).findings[0] for section in ("FINDING:MORTGAGE", "DEPOSIT_RATIO")
     )
     assert "합계는 알 수 없습니다" in mortgage.explanation
-    assert ratio.explanation == "매매 시세를 찾지 못해 비율을 계산하지 못했습니다."
+    assert ratio.explanation.startswith("매매 시세를 찾지 못해 비율을 계산하지 못했습니다.")
 
 
 def test_building_use_shows_checked_use() -> None:
@@ -319,6 +322,39 @@ def test_different_address_is_always_returned(section, level, included) -> None:
 
     codes = [f.code for f in _answer(saved, section).findings]
     assert (building_checks.ADDRESS_CODE in codes) is included
+
+
+def test_different_address_has_its_own_name_in_summary() -> None:
+    """ "위험 신호가 있는 항목: 등기부 주소 일치"로 읽히지 않게 한다."""
+    summary = _answer(_with_address(_saved(), "SIGNAL"), "SUMMARY").summary
+
+    assert "위험 신호가 있는 항목: 압류, 등기부 주소 불일치." in summary
+
+
+def test_every_registry_finding_says_why_it_matters() -> None:
+    """등기가 있으면 왜 조심해야 하는지 말하고, 없는 등기에는 붙이지 않는다."""
+    assert set(report_query.RISK_TEXTS) == report_query.REGISTRY_CODES
+    # 이 집에서 반드시 생길 일처럼 단정하지 않는다
+    assert all("수 있습니다" in text for text in report_query.RISK_TEXTS.values())
+
+    seizure = _answer(_saved(), "FINDING:SEIZURE").findings[0]
+    auction = _answer(_saved(), "FINDING:AUCTION").findings[0]
+    assert seizure.explanation.endswith(report_query.RISK_TEXTS["SEIZURE"])
+    assert auction.explanation == "등기부에 말소되지 않은 경매개시결정 등기가 없습니다."
+
+
+def test_summary_tells_when_and_does_not_guarantee() -> None:
+    """ "언제 기준이야?", "위험 신호가 없으면 괜찮은 거야?"에 답할 내용이 늘 들어 있다."""
+    saved = _saved()
+    saved["data"] |= {"issued_date": "2026-12-30", "analyzed_at": "2027-01-01T23:00:00Z"}
+    summary = _answer(saved, "FINDING:MORTGAGE").summary
+
+    assert "2026년 12월 30일에 발급한 등기부를 2027년 1월 2일에 분석한 결과입니다." in summary
+    assert "발급한 뒤에 바뀐 내용은 들어 있지 않으니" in summary  # 분석일이 아니라 발급일 기준이다
+    assert "문제가 없다는 보장은 아닙니다" in summary
+
+    saved["data"]["issued_date"] = None  # 발급일을 모르면 분석일만 말한다
+    assert "발급한 등기부" not in _answer(saved).summary
 
 
 def test_report_time_is_korean_time() -> None:
