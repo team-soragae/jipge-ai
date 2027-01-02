@@ -85,26 +85,56 @@ def record_call(
     )
 
 
+@dataclass(frozen=True)
+class SearchHit:
+    """찾은 문단 하나의 위치. 답변이 틀렸을 때 검색 탓인지 LLM 탓인지 가르려고 남긴다.
+
+    내용은 담지 않는다. 위치만 있으면 DB에서 그 문단을 다시 찾을 수 있다.
+    """
+
+    source_id: str  # 문서 ID. 청크 ID는 다시 적재하면 바뀌어 쓰지 않는다
+    page: int | None
+    clause: str | None
+    score: float
+    returned: bool  # Tool이 돌려준 문단인지. 점수가 낮거나 앞 문단에 붙어 나왔으면 False
+
+
 def record_search(
-    *, domain: LogDomain, operation: str, scores: Sequence[float], source_ids: Sequence[str]
+    *,
+    domain: LogDomain,
+    operation: str,
+    scores: Sequence[float],
+    source_ids: Sequence[str],
+    hits: Sequence[SearchHit] | None = None,
 ) -> None:
     """문서 검색 한 번의 품질을 적는다. 찾은 것이 없어도 부른다(0건도 품질이다).
 
     scores는 찾은 문단마다 하나씩이다. source_ids에는 문서 ID만 넘긴다. 제목과 내용은 넘기지 않는다.
+    hits를 넘기면 찾은 문단마다 위치를 검색 순위대로 남긴다. 넘기지 않으면 hits 칸이 생기지 않는다.
     """
     log = _current.get()
     if log is None:
         return
-    log.searches.append(
-        {
-            "domain": domain,
-            "operation": operation,
-            "count": len(scores),
-            "topScore": round(max(scores), 4) if scores else None,
-            # 한 문서에서 여러 문단을 찾을 수 있다. 순서는 지키고 중복만 뺀다
-            "sourceIds": list(dict.fromkeys(source_ids)),
-        }
-    )
+    search: dict[str, Any] = {
+        "domain": domain,
+        "operation": operation,
+        "count": len(scores),
+        "topScore": round(max(scores), 4) if scores else None,
+        # 한 문서에서 여러 문단을 찾을 수 있다. 순서는 지키고 중복만 뺀다
+        "sourceIds": list(dict.fromkeys(source_ids)),
+    }
+    if hits is not None:
+        search["hits"] = [
+            {
+                "sourceId": hit.source_id,
+                "page": hit.page,
+                "clause": hit.clause,
+                "score": round(hit.score, 4),
+                "returned": hit.returned,
+            }
+            for hit in hits
+        ]
+    log.searches.append(search)
 
 
 def classify_error(error: BaseException) -> str:

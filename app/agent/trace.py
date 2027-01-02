@@ -22,7 +22,7 @@ from app.core.llm_log import LLMLog
 
 logger = logging.getLogger(__name__)
 
-TRACE_VERSION = 2  # 모양을 바꾸면 올린다
+TRACE_VERSION = 3  # 모양을 바꾸면 올린다. 3: searches에 찾은 문단 위치(hits)
 PROMPT_HASH = hashlib.sha256(INTENT_PROMPT.encode()).hexdigest()[:8]
 # 값까지 남기는 조건. 여기 없는 조건은 값을 남기지 않는다
 VALUE_PATHS = {
