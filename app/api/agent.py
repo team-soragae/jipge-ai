@@ -163,7 +163,7 @@ class CreateTurnResponse(CamelModel):
     events_url: str
 
 
-# Task별 Tool 이름과 카드 함수. 카드 뒤에 보낼 문장은 result_text.py가 결과에 맞게 고른다
+# Task별 Tool 이름과 카드 함수. 카드 앞에 보낼 문장은 result_text.py가 결과에 맞게 고른다
 TASK_HANDLERS: dict[TaskName, tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
     TaskName.RECOMMEND_REGIONS: ("housing_recommend_regions", build_region_card),
     TaskName.JUDGE_ELIGIBILITY: ("policy_judge_eligibility", build_policy_card),
@@ -226,17 +226,16 @@ def _token_delay(count: int) -> float:
 
 
 async def _answer_message(
-    key: str,
     turn: dict[str, Any],
     text: str,
     components: list[dict[str, Any]],
     results: list[dict[str, Any]],
     trace: TurnTrace,
 ) -> tuple[str, dict[str, Any]]:
-    """질문의 의도대로 Tool을 실행해 card를 보내고, (답변, 저장할 state)를 돌려준다.
+    """질문의 의도대로 Tool을 실행해 card를 만들고, (답변, 저장할 state)를 돌려준다.
 
-    보낸 card와 결과는 components·results에, 실행 기록은 trace에 넣는다. 도중에 실패해도
-    실패 보고에 남기 위해서다.
+    card는 답변 글 뒤에 _run_turn이 보낸다. 만든 card와 결과는 components·results에, 실행 기록은
+    trace에 넣는다. 도중에 실패해도 실패 보고에 남기 위해서다.
     """
     saved_state = turn["state"]
     trace.stage = "INTENT"
@@ -272,7 +271,7 @@ async def _answer_message(
     elif intent.task == TaskName.SIMULATE_ELIGIBILITY and not supposed:
         answer = ASK_SUPPOSED_TEXT
     elif intent.task == TaskName.START_RISK_ANALYSIS:
-        answer = await _start_risk_analysis(key, turn, components)
+        answer = await _start_risk_analysis(turn, components)
     elif intent.task == TaskName.ASK_RISK_REPORT:
         answer = await _answer_risk_report(turn, text, trace)
     elif handler is None:
@@ -283,7 +282,7 @@ async def _answer_message(
         conditions = conditions_for_tool(state, intent)
         try:
             run, component = await _run_card_tool(
-                key, intent.task, conditions, components, results, trace, supposed
+                intent.task, conditions, components, results, trace, supposed
             )
         except JipgeError as error:
             # 조건을 고치면 되는 오류는 안내하고 정상으로 끝낸다. 나머지는 턴 실패다
@@ -315,7 +314,7 @@ async def _answer_message(
         if wants_region_notices(intent):
             regions = run.result["data"]["regions"] if run and component else None
             notices, offered = await _find_region_notices(
-                key, intent, regions, components, results, trace
+                intent, regions, components, results, trace
             )
             pending = make_offer(offered) if offered else pending
             answer = f"{answer}\n\n{notices}"
@@ -332,7 +331,6 @@ async def _answer_message(
 
 
 async def _run_card_tool(
-    key: str,
     task: TaskName,
     conditions: dict[str, Any],
     components: list[dict[str, Any]],
@@ -340,7 +338,7 @@ async def _run_card_tool(
     trace: TurnTrace,
     supposed: dict[str, Any] | None = None,
 ) -> tuple[ToolRun, dict[str, Any] | None]:
-    """Tool을 실행해 카드를 보내고 (실행 결과, 카드)를 돌려준다.
+    """Tool을 실행해 카드를 만들고 (실행 결과, 카드)를 돌려준다.
 
     조건이 부족하거나 물어본 지역의 공고가 없으면 카드는 None이다.
     카드가 없으면 결과도 저장하지 않는다.
@@ -359,7 +357,6 @@ async def _run_card_tool(
     card = build_card(run.result)
     component = _card_event(to_what_if_card(card, supposed) if supposed else card)
     trace.finish_tool(run, component["resultId"])
-    await publish_event(key, "card", component)
     components.append(component)
     results.append(
         {
@@ -374,14 +371,13 @@ async def _run_card_tool(
 
 
 async def _find_region_notices(
-    key: str,
     intent: Intent,
     regions: list[dict[str, Any]] | None,
     components: list[dict[str, Any]],
     results: list[dict[str, Any]],
     trace: TurnTrace,
 ) -> tuple[str, TaskName | None]:
-    """추천한 동네의 구에서 공고를 찾아 카드를 보내고 (안내 문장, 제안한 작업)을 돌려준다(REQ-028).
+    """추천한 동네의 구에서 공고를 찾아 카드를 만들고 (안내 문장, 제안한 작업)을 돌려준다(REQ-028).
 
     regions가 None이면 추천을 실행하지 못한 것이다. 추천이 없으면 서울 전체로 넓혀 찾지 않는다.
     """
@@ -393,9 +389,7 @@ async def _find_region_notices(
     # 이 공고 검색에만 쓴다. 추천한 구를 사용자가 말한 희망 지역으로 저장하지 않는다
     conditions = {"region": {"sigunguCodes": codes}}
     try:
-        run, _ = await _run_card_tool(
-            key, TaskName.FIND_NOTICES, conditions, components, results, trace
-        )
+        run, _ = await _run_card_tool(TaskName.FIND_NOTICES, conditions, components, results, trace)
     # DB 장애처럼 JipgeError가 아닌 오류도 있다. 이미 끝낸 추천은 지켜야 해서 넓게 잡는다(REQ-022)
     except Exception as error:
         trace.fail_tool(error)
@@ -407,17 +401,14 @@ async def _find_region_notices(
     return (found if offered else f"{describe_districts(codes)} {found}"), offered
 
 
-async def _start_risk_analysis(
-    key: str, turn: dict[str, Any], components: list[dict[str, Any]]
-) -> str:
-    """위험분석 입력 카드를 보낸다. 분석은 사용자가 카드의 버튼으로만 시작한다(REQ-042).
+async def _start_risk_analysis(turn: dict[str, Any], components: list[dict[str, Any]]) -> str:
+    """위험분석 입력 카드를 만든다. 분석은 사용자가 카드의 버튼으로만 시작한다(REQ-042).
 
     위험분석은 회원만 쓸 수 있다. 비회원에게는 카드를 보내지 않는다.
     """
     if turn["subject"]["type"] != "MEMBER":
         return RISK_LOGIN_TEXT
     component = _card_event(build_risk_input_card(), has_result=False)
-    await publish_event(key, "card", component)
     components.append(component)
     return RISK_INPUT_TEXT
 
@@ -558,6 +549,11 @@ async def _report_failure(
     return True
 
 
+async def _send_cards(key: str, components: list[dict[str, Any]]) -> None:
+    for component in components:
+        await publish_event(key, "card", component)
+
+
 async def _run_turn(
     key: str,
     turn: dict[str, Any],
@@ -565,17 +561,18 @@ async def _run_turn(
     received_at: float | None = None,
     first_event_ms: int | None = None,
 ) -> None:
-    """응답 뒤에 실행한다. card → token 조각들 → 완료 보고 → done.
+    """응답 뒤에 실행한다. token 조각들 → card → 완료 보고 → done.
 
     turn은 Spring 턴 접수 응답이다. done은 완료 보고가 성공한 뒤에 보낸다(저장이 끝나야
     화면이 상세 조회·핀을 켤 수 있다, 인터페이스 명세 4.3). 실패하면 실패 보고 뒤 error를 보낸다.
     received_at(요청을 받은 시각)과 first_event_ms(첫 status까지 걸린 시간)는 처리 시간 기록에 쓴다.
     """
     received_at = received_at or time.monotonic()
-    components: list[dict[str, Any]] = []  # 이번 턴에 보낸 card. 완료·실패 보고에 넣는다
+    components: list[dict[str, Any]] = []  # 이번 턴에 만든 card. 완료·실패 보고에 넣는다
     # card가 가리키는 Tool 결과. 같은 보고에 넣어야 Spring이 card의 resultId를 연결한다
     # (backend TurnService resolveResultId: 없으면 null로 저장 → 상세 조회·핀 불가)
     results: list[dict[str, Any]] = []
+    cards_sent = False
     trace = TurnTrace(state=turn["state"], llm_log=start_llm_log())
     limit = asyncio.timeout(TURN_TIMEOUT_SECONDS)
     try:
@@ -587,13 +584,16 @@ async def _run_turn(
                 answer = describe_start(submitted)
             else:
                 answer, state = await _answer_message(
-                    key, turn, turn_input.text, components, results, trace
+                    turn, turn_input.text, components, results, trace
                 )
             pieces = _split_tokens(answer)
             delay = _token_delay(len(pieces))
             for piece in pieces:
                 await asyncio.sleep(delay)
                 await publish_event(key, "token", {"text": piece})
+            # 글을 먼저 읽고 카드를 보게 한다(인터페이스 명세 4.2)
+            await _send_cards(key, components)
+            cards_sent = True
 
         trace.stage = "SAVE"
         # 완료 보고는 제한에 넣지 않는다. 보고 도중에 끊으면 저장됐는데도 화면에 오류가 보일 수 있다
@@ -630,6 +630,13 @@ async def _run_turn(
         logger.exception("턴 실행 실패 code=%s", code)
         # 실패 보고가 실패해도 error 이벤트는 보낸다. 안 보내면 화면이 끝을 영영 못 받는다
         saved = await _report_failure(turn, components, results, code, trace.build(error=exc))
+        if not cards_sent:
+            # 이미 끝낸 결과는 보여 준다. 보내다 멈췄어도 처음부터 다시 보낸다.
+            # 같은 componentId는 화면이 한 번만 그린다
+            try:
+                await _send_cards(key, components)
+            except Exception:
+                logger.exception("실패한 턴의 카드 전송 실패")
         await publish_event(
             key,
             "error",
@@ -656,7 +663,7 @@ async def create_turn(
 ) -> CreateTurnResponse:
     """턴을 접수한다. Spring 턴 접수 → 첫 status → 202.
 
-    나머지 이벤트(card → token 조각들 → done)는 응답 뒤에 _run_turn이 넣는다.
+    나머지 이벤트(token 조각들 → card → done)는 응답 뒤에 _run_turn이 넣는다.
     status를 202 전에 넣어야 GET이 키 없음(404)을 받지 않는다. 첫 status 3초 이내(명세 4.2).
     """
     received_at = time.monotonic()
