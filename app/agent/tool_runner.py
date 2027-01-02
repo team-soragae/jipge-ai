@@ -21,7 +21,7 @@ from app.agent.tool_inputs import (
     build_policy_input,
     find_missing_housing,
 )
-from app.core.exceptions import JipgeError
+from app.core.exceptions import ExternalAPIError, JipgeError
 from app.schemas.tool_result import MissingField, ResultBasis, ToolResult, ToolResultStatus
 from app.tools.registry import get_tool
 
@@ -50,6 +50,7 @@ MISSING_REASON_CODES = {
 # 계약은 구간값 저장을 허용하지만 구간 기준이 아직 없어 묶음째 뺀다
 PRIVATE_GROUPS = {"income", "origin_household", "asset"}
 NOTICE_TEXT_TIMEOUT_SECONDS = 20.0
+LAW_TIMEOUT_SECONDS = 12.0  # 다시 부르는 시간까지. 넘으면 법령 없이 답한다
 
 
 class InvalidConditionError(JipgeError):
@@ -128,6 +129,42 @@ async def search_notice_text(question: str, top_k: int, evaluation_date: date) -
     # 질문은 사용자 원문이라 기록에 남기지 않는다
     saved_input = {name: value for name, value in tool_input.items() if name != "question"}
     return ToolRun(result, to_jsonable_python(saved_input), called=True)
+
+
+async def get_risk_report(
+    report_id: str, sections: list[str], member_id: str, evaluation_date: date
+) -> ToolRun:
+    """저장된 위험분석 보고서에서 필요한 부분만 가져온다. 본인 보고서인지는 Spring이 확인한다."""
+    tool_input = {
+        "source_result_id": report_id,
+        "requested_sections": sections,
+        "auth_context": {"member_id": member_id},
+        "execution_context": {"evaluation_date": evaluation_date},
+    }
+    result = await _read_with_retry("contract_get_report", tool_input)
+    saved_input = {name: value for name, value in tool_input.items() if name != "auth_context"}
+    return ToolRun(result, to_jsonable_python(saved_input), called=True)
+
+
+async def search_law(question: str, evaluation_date: date) -> ToolRun:
+    """질문과 가까운 법령 조항을 찾는다. 관련이 적어도 5개를 주므로 쓸지는 LLM이 고른다."""
+    tool_input = {"question": question, "execution_context": {"evaluation_date": evaluation_date}}
+    async with asyncio.timeout(LAW_TIMEOUT_SECONDS):
+        result = await _read_with_retry("contract_search_law", tool_input)
+    # 질문은 사용자 원문이라 기록에 남기지 않는다
+    saved_input = {name: value for name, value in tool_input.items() if name != "question"}
+    return ToolRun(result, to_jsonable_python(saved_input), called=True)
+
+
+async def _read_with_retry(tool_name: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+    """읽기만 하는 Tool을 부른다. 일시 오류면 한 번만 다시 부른다(두 Tool 명세 10절)."""
+    tool = get_tool(tool_name)
+    _check_input(tool.args_schema, tool_input)
+    try:
+        result = await tool.ainvoke(tool_input)
+    except ExternalAPIError:
+        result = await tool.ainvoke(tool_input)
+    return result.model_dump(mode="json")
 
 
 def _check_input(input_model: type[BaseModel], tool_input: dict[str, Any]) -> None:

@@ -51,6 +51,15 @@ from app.agent.notice_text import (
     shown_titles,
 )
 from app.agent.pending import make_pending, resume_task
+from app.agent.report_llm import get_report_llm
+from app.agent.report_text import (
+    NO_REPORT_TEXT,
+    choose_sections,
+    compose_answer,
+    describe_report,
+    find_report_id,
+    hide_private,
+)
 from app.agent.result_text import (
     ask_missing,
     describe_result,
@@ -58,7 +67,13 @@ from app.agent.result_text import (
     rejected_paths,
 )
 from app.agent.start_conditions import StartConditions
-from app.agent.tool_runner import run_tool, search_notice_text, today_kst
+from app.agent.tool_runner import (
+    get_risk_report,
+    run_tool,
+    search_law,
+    search_notice_text,
+    today_kst,
+)
 from app.agent.trace import TurnTrace
 from app.agent.what_if import (
     ASK_SUPPOSED_TEXT,
@@ -152,11 +167,6 @@ RISK_INPUT_TEXT = (
     "지금은 글자가 들어 있는 PDF만 읽을 수 있어요."
 )
 RISK_LOGIN_TEXT = "등기부 위험분석은 로그인한 뒤에 이용할 수 있어요."
-# 보고서 질문(ASK_RISK_REPORT)은 아직 연결하지 않았다. 연결하면 지운다
-RISK_REPORT_GUIDE = (
-    "위험분석 보고서에 대한 질문은 아직 답해 드리지 못해요. "
-    "항목별 결과는 보고서에서 확인할 수 있어요."
-)
 
 
 def _card_event(card: dict[str, Any], *, has_result: bool = True) -> dict[str, Any]:
@@ -221,7 +231,7 @@ async def _answer_message(
     elif intent.task == TaskName.START_RISK_ANALYSIS:
         answer = await _start_risk_analysis(key, turn, components)
     elif intent.task == TaskName.ASK_RISK_REPORT:
-        answer = RISK_REPORT_GUIDE
+        answer = await _answer_risk_report(turn, text, trace)
     elif handler is None:
         answer = UNSUPPORTED_TEXT
     else:
@@ -291,6 +301,63 @@ async def _start_risk_analysis(
     await publish_event(key, "card", component)
     components.append(component)
     return RISK_INPUT_TEXT
+
+
+async def _answer_risk_report(turn: dict[str, Any], text: str, trace: TurnTrace) -> str:
+    """위험분석 보고서 질문에 답한다. 답변에만 쓰므로 카드도 저장할 결과도 없다.
+
+    보고서 조회와 법령 검색을 함께 실행하고, LLM이 설명을 쓴다. 보고서를 받지 못하면 내용을 답하지
+    않는다. 법령이나 LLM만 실패하면 보고서로 답한다(contract_get_report 명세 10절).
+    """
+    if turn["subject"]["type"] != "MEMBER":
+        return RISK_LOGIN_TEXT
+    report_id = find_report_id(turn["state"])
+    if report_id is None:
+        return NO_REPORT_TEXT
+    llm = get_report_llm()
+    question = hide_private(text)
+    record = trace.start_tool("contract_get_report")
+    # LLM이 없으면 맞는 조항을 고를 수 없어 찾지 않는다
+    law_task = asyncio.create_task(_find_laws(question, trace)) if llm and question else None
+    try:
+        try:
+            run = await get_risk_report(
+                report_id, choose_sections(text), turn["subject"]["id"], today_kst()
+            )
+        except JipgeError as error:
+            trace.fail_tool(error, record)
+            return error.message
+        # 새 결과가 아니라 읽은 보고서의 ID다. 실행 기록에는 보고서 ID와 상태만 남긴다(D-23)
+        trace.finish_tool(run, report_id, record)
+        data = run.result["data"]
+        if law_task is None:
+            return describe_report(data)
+        laws = await law_task
+    finally:
+        if law_task:
+            law_task.cancel()  # 끝난 작업이면 아무 일도 없다
+    try:
+        result = await llm(question, data, laws)
+    # 하루 상한, 시간 초과, 검사 실패 모두 고정 답변으로 대신할 수 있어 넓게 잡는다
+    except Exception as error:
+        logger.warning("보고서 답변 LLM 실패, 고정 답변 사용: %s", type(error).__name__)
+        return describe_report(data)
+    notes = {law.number: law.explanation for law in result.laws}  # 같은 조항은 한 번만 쓴다
+    return compose_answer(
+        data, result.answer, [(laws[number - 1], note) for number, note in notes.items()]
+    )
+
+
+async def _find_laws(question: str, trace: TurnTrace) -> list[dict[str, Any]]:
+    """질문과 가까운 법령 조항. 실패하면 기록하고 빈 목록을 준다."""
+    record = trace.start_tool("contract_search_law")
+    try:
+        run = await search_law(question, today_kst())
+    except (JipgeError, TimeoutError) as error:
+        trace.fail_tool(error, record)
+        return []
+    trace.finish_tool(run, None, record)
+    return run.result["data"]["passages"]
 
 
 async def _answer_notice_text(

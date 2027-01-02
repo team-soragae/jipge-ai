@@ -47,16 +47,24 @@ class TurnTrace:
     intent: Intent | None = None  # 처음 뽑은 의도. 시작 카드 제출이면 None
     final_intent: Intent | None = None  # 앞 추천을 이어 가며 바뀐 뒤의 의도
     tools: list[dict[str, Any]] = field(default_factory=list)  # 부른 순서대로 담는다
-    tool_started: float = 0.0  # 마지막 Tool을 부르기 시작한 시각. Tool은 차례로 실행한다
+    tool_started: float = 0.0  # Tool을 부르기 시작한 시각. 병렬 Tool은 함께 시작한다
 
-    def start_tool(self, name: str) -> None:
-        """Tool을 부르기 전에 적는다. 도중에 멈춰도 어느 Tool이었는지 남는다."""
+    def start_tool(self, name: str) -> dict[str, Any]:
+        """Tool을 부르기 전에 적는다. 도중에 멈춰도 어느 Tool이었는지 남는다.
+
+        돌려준 기록을 finish_tool·fail_tool에 넘기면 병렬로 부른 Tool도 구분한다.
+        """
         self.stage = "TOOL"
         self.tools.append({"name": name, "called": None, "status": "STARTED"})
         self.tool_started = time.monotonic()
+        return self.tools[-1]
 
-    def finish_tool(self, run: ToolRun, result_id: str | None) -> None:
-        self.tools[-1] |= {
+    def finish_tool(
+        self, run: ToolRun, result_id: str | None, tool: dict[str, Any] | None = None
+    ) -> None:
+        """tool을 넘기지 않으면 마지막에 부른 Tool이다."""
+        record = self.tools[-1] if tool is None else tool
+        record |= {
             "called": run.called,
             "status": run.result["status"],
             "argPaths": sorted(name for name, v in run.saved_input.items() if v is not None),
@@ -67,11 +75,12 @@ class TurnTrace:
         }
         self.stage = "ANSWER"
 
-    def fail_tool(self, error: JipgeError) -> None:
-        """Tool이 조건을 거절했다. 안내하고 끝내는 오류라 턴은 성공할 수 있다."""
-        self.tools[-1] |= {
+    def fail_tool(self, error: Exception, tool: dict[str, Any] | None = None) -> None:
+        """Tool이 실패했지만 안내하고 이어 간다. 턴은 성공할 수 있다."""
+        record = self.tools[-1] if tool is None else tool
+        record |= {
             "status": "ERROR",
-            "errorCode": error.code,
+            "errorCode": _error_name(error),
             "latencyMs": self._tool_ms(),
         }
 
@@ -93,9 +102,10 @@ class TurnTrace:
     ) -> dict[str, Any]:
         settings = get_settings()
         final = self.final_intent
-        if self.tools and self.tools[-1]["status"] == "STARTED":
-            # 시간 초과나 오류로 도중에 멈췄다. 멈출 때까지 걸린 시간을 남긴다
-            self.tools[-1]["latencyMs"] = self._tool_ms()
+        for tool in self.tools:
+            if tool["status"] == "STARTED":
+                # 시간 초과나 오류로 도중에 멈췄다. 멈출 때까지 걸린 시간을 남긴다
+                tool["latencyMs"] = self._tool_ms()
         return {
             "v": TRACE_VERSION,
             "testRound": settings.test_round,
