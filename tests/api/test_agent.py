@@ -1011,11 +1011,11 @@ async def test_find_notices_uses_only_district_in_message(
 
     assert [tool_input["district_codes"] for tool_input in tool_inputs] == [codes]
     assert run_turn_calls["state"] == [state]
-    [[saved]] = run_turn_calls["results"]
-    [card] = [data for event, data in run_turn_calls["events"] if event == "card"]
-    assert (saved["tool"], saved["resultId"]) == ("search_notices", card["resultId"])
-    assert card["type"] == "NoticeListCard"
-    assert run_turn_calls["answer"] == ["공고를 찾지 못했어요."]
+    # 찾은 공고가 없으면 카드도 저장할 결과도 없다. 조건을 더 묻지도 않는다
+    assert run_turn_calls["results"] == [[]]
+    assert {event for event, _ in run_turn_calls["events"]} == {"token", "done"}
+    [answer] = run_turn_calls["answer"]
+    assert ("강서구만 따로 모집하는 공고는 없어요" in answer) == bool(codes)
     assert run_turn_calls["events"][-1][0] == "done"
 
 
@@ -1415,10 +1415,30 @@ async def test_llm_failure_uses_fixed_answer(run_turn_calls, report_llm, error) 
 # ---------------------------------------------------------------------------
 # 지역추천 → 공고 찾기: 추천한 동네의 구로 공고를 찾는다 (Refs #30, REQ-022, REQ-028)
 # ---------------------------------------------------------------------------
+DISTRICT_NOTICE = {
+    "notice_id": "notice_1",
+    "policy_id": None,
+    "title": "청년안심주택 모집공고",
+    "district": "동대문구",
+    "sigungu_code": "11230",
+    "apply_start": "2026-12-31",
+    "apply_end": "2027-01-05",
+    "apply_status": "OPEN",
+    "is_previous": False,
+    "expected_next_month": None,
+    "url": "https://example.com/notice/1",
+}
+
+
 @pytest.fixture
 def linked(run_turn_calls, monkeypatch) -> dict[str, Any]:
-    """추천과 공고를 함께 요청한 문장. setup으로 추천 결과와 공고 오류를 바꾼다."""
-    setup: dict[str, Any] = {"regions": None, "notice_error": None, "notice_inputs": []}
+    """추천과 공고를 함께 요청한 문장. setup으로 추천 결과와 공고 결과, 공고 오류를 바꾼다."""
+    setup: dict[str, Any] = {
+        "regions": None,
+        "notices": [DISTRICT_NOTICE],
+        "notice_error": None,
+        "notice_inputs": [],
+    }
     housing = load_mock_result("housing_recommend_regions")
 
     class FakeHousing:
@@ -1438,10 +1458,11 @@ def linked(run_turn_calls, monkeypatch) -> dict[str, Any]:
             if setup["notice_error"]:
                 raise setup["notice_error"]
             basis = {"evaluation_date": tool_input["execution_context"]["evaluation_date"]}
-            data = {"notices": [], "passages": []}
+            data = {"notices": setup["notices"], "passages": []}
+            status = "OK" if setup["notices"] else "NO_RESULT"
             empty = {"missing_fields": [], "warnings": [], "assumptions": []}
             versions = {"rule_version": None, "data_version": None}
-            return ToolResult[Any](status="NO_RESULT", data=data, basis=basis, **empty, **versions)
+            return ToolResult[Any](status=status, data=data, basis=basis, **empty, **versions)
 
     async def llm(text: str) -> Intent:
         # 공고를 먼저 말한 문장이다. 그래도 추천을 먼저 실행해야 한다
@@ -1489,6 +1510,19 @@ async def test_region_card_stays_when_notices_fail(run_turn_calls, linked, error
     assert NOTICES_FAILED_TEXT in run_turn_calls["answer"][0]
     assert run_turn_calls["fail"] == []
     assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+async def test_no_notice_card_when_district_has_none(run_turn_calls, linked) -> None:
+    """추천한 구에 공고가 없으면 추천 카드만 보내고, 공고가 없다고 알린다."""
+    linked["notices"] = []
+
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천하고 공고도 찾아줘")
+
+    assert card_types(run_turn_calls) == [REGION_CARD]
+    [results] = run_turn_calls["results"]
+    assert [item["tool"] for item in results] == ["recommend_regions"]
+    assert "동대문구만 따로 모집하는 공고는 없어요" in run_turn_calls["answer"][0]
 
 
 @pytest.mark.anyio
