@@ -274,12 +274,12 @@ async def _answer_message(
             # 받지 못한 조건만 빼고 저장한다. "반영했어요"라고 말하지도 않는다
             intent = drop_conditions(intent, rejected_paths(error))
             state = update_state(saved_state, text, intent)
-        if run and component:
+        if run and run.called:
             if supposed:
                 answer = describe_what_if(run.result)
             else:
                 answer = describe_result(tool_name, run.result, run.saved_input)
-            if repeats_notice_card(turn.get("recentMessages"), component):
+            if component and repeats_notice_card(turn.get("recentMessages"), component):
                 answer = SAME_NOTICES_TEXT
             pending = None
         elif run:
@@ -312,11 +312,17 @@ async def _run_card_tool(
     trace: TurnTrace,
     supposed: dict[str, Any] | None = None,
 ) -> tuple[ToolRun, dict[str, Any] | None]:
-    """Tool을 실행해 카드를 보내고 (실행 결과, 카드)를 돌려준다. 조건이 부족하면 카드는 None."""
+    """Tool을 실행해 카드를 보내고 (실행 결과, 카드)를 돌려준다.
+
+    조건이 부족하거나 찾은 공고가 없으면 카드는 None이다. 카드가 없으면 결과도 저장하지 않는다.
+    """
     tool_name, build_card = TASK_HANDLERS[task]
     trace.start_tool(tool_name)
     run = await run_tool(tool_name, conditions, today_kst(), supposed)
     if not run.called:
+        trace.finish_tool(run, None)
+        return run, None
+    if task == TaskName.FIND_NOTICES and not run.result["data"]["notices"]:
         trace.finish_tool(run, None)
         return run, None
     card = build_card(run.result)

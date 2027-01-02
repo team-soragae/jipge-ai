@@ -101,12 +101,15 @@ def notice(code: str | None, *, previous: bool = False) -> dict[str, Any]:
 @pytest.mark.parametrize(
     ("notices", "asked", "expected"),
     [
-        ([], ["11500"], "공고를 찾지 못했어요"),
+        ([], ["11500"], "지금 강서구만 따로 모집하는 공고는 없어요"),
+        ([], [], "공고를 찾지 못했어요"),
         ([notice(None)], [], "서울 전체에서 공고를 찾았어요"),
         ([notice("11500")], ["11500"], "공고를 찾았어요"),
         # 말한 구에는 없고 서울 전체 공고만 있다
         ([notice(None)], ["11500"], "지금 강서구만 따로 모집하는 공고는 없어요"),
         ([notice("11500", previous=True), notice(None)], ["11500"], "강서구만 따로"),
+        # 말한 구 가운데 일부만 모집 중이다
+        ([notice("11500", previous=True), notice("11440")], ["11500", "11440"], "강서구만 따로"),
         ([notice("11440")], ["11500", "11440"], "강서구만 따로"),
         # 이전 공고뿐이다
         ([notice("11500", previous=True)], ["11500"], "곧 시작하는 공고가 없어요"),
@@ -120,3 +123,11 @@ def test_notice_text(notices: list[dict[str, Any]], asked: list[str], expected: 
     assert expected in text
     if "찾았어요" not in expected:
         assert "찾았어요" not in text
+
+
+def test_no_notice_text_does_not_point_to_card() -> None:
+    """말한 구에 공고가 없으면 카드도 없다. 대신 서울 전체 공고를 찾는 방법을 알린다."""
+    tool_result = {"status": "NO_RESULT", "data": {"notices": []}}
+    text = describe_result("policy_search_notices", tool_result, {"district_codes": ["11500"]})
+    assert "카드" not in text
+    assert "서울 전체 공고 찾아줘" in text
