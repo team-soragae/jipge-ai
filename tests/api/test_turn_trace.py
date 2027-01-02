@@ -207,7 +207,7 @@ async def test_start_card_has_no_llm(reports) -> None:
 
     trace = reports["complete"][0]["trace"]
     assert (trace["llm"], trace["tools"], trace["llmCalls"]) == (None, [], [])
-    assert (trace["v"], trace["searches"]) == (2, [])
+    assert (trace["v"], trace["searches"]) == (3, [])
     assert trace["conditionsAfter"] == {"budget.depositMaxKrw": 5_000_000}
 
 
@@ -224,7 +224,7 @@ async def test_broken_trace_does_not_break_answer(reports, monkeypatch) -> None:
     await run()
 
     assert reports["fail"] == []
-    assert reports["complete"][0]["trace"] == {"v": 2, "traceError": "KeyError"}
+    assert reports["complete"][0]["trace"] == {"v": 3, "traceError": "KeyError"}
 
 
 @pytest.mark.parametrize("end", ["finished", "rejected", "stopped"])

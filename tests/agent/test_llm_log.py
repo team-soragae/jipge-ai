@@ -12,7 +12,13 @@ from langchain_core.runnables import RunnableLambda
 
 from app.agent.intent import Intent, TaskName, extract_intent
 from app.agent.intent_llm import INTENT_MODEL, make_intent_llm
-from app.core.llm_log import classify_error, record_call, record_search, start_llm_log
+from app.core.llm_log import (
+    SearchHit,
+    classify_error,
+    record_call,
+    record_search,
+    start_llm_log,
+)
 
 TEXT = "강남역 근처 동네 추천해줘"
 FOUND = Intent(task=TaskName.RECOMMEND_REGIONS, slots=[])
@@ -170,6 +176,30 @@ def test_search_records_quality() -> None:
         "sourceIds": ["B", "A"],
     }
     assert (empty["count"], empty["topScore"], empty["sourceIds"]) == (0, None, [])
+
+
+def test_search_records_hit_positions_without_text() -> None:
+    """hits를 넘기면 문단마다 위치를 순위대로 남긴다. 넘기지 않으면 hits 칸이 없다(법령 검색)."""
+    log = start_llm_log()
+
+    record_search(
+        domain="policy",
+        operation="search_notices",
+        scores=[0.81234, 0.6],
+        source_ids=["A", "B"],
+        hits=[
+            SearchHit(source_id="A", page=36, clause="가. 자격", score=0.81234, returned=True),
+            SearchHit(source_id="B", page=None, clause=None, score=0.6, returned=False),
+        ],
+    )
+    record_search(domain="contract", operation="search_law", scores=[0.9], source_ids=["L"])
+
+    with_hits, without = log.searches
+    assert with_hits["hits"] == [
+        {"sourceId": "A", "page": 36, "clause": "가. 자격", "score": 0.8123, "returned": True},
+        {"sourceId": "B", "page": None, "clause": None, "score": 0.6, "returned": False},
+    ]
+    assert "hits" not in without
 
 
 def test_recording_outside_turn_does_nothing() -> None:

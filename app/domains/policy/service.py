@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.exceptions import BadRequestError, ExternalAPIError
-from app.core.llm_log import classify_error, record_call, record_search
+from app.core.llm_log import SearchHit, classify_error, record_call, record_search
 from app.db.session import get_sessionmaker
 from app.domains.policy.chunking import CHUNK_VERSION
 from app.domains.policy.districts import SEOUL_DISTRICTS
@@ -201,35 +201,51 @@ async def search_notice_passages(
         top_k=req.top_k,
         policy_ids=[p.value for p in req.policy_ids],
     )
-    # 점수로 거르기 전 결과를 남긴다. 걸러진 점수도 있어야 MIN_PASSAGE_SCORE를 다시 정할 수 있다
-    record_search(
-        domain="policy",
-        operation="search_notices",
-        scores=[h.score for h in hits],
-        # chunk_id는 다시 적재하면 바뀌어 공고 ID를 남긴다
-        source_ids=[h.notice_id for h in hits],
-    )
-    relevant = [h for h in hits if h.score >= MIN_PASSAGE_SCORE]
-    neighbors = await fetch_neighbors(session, relevant) if relevant else {}
     passages: list[NoticePassage] = []
-    shown: set[int] = set()
-    for h in relevant:
-        if h.chunk_id in shown:  # 앞 순위 문단에 이미 붙어 나왔다
-            continue
-        content, used = with_context(h, neighbors.get(h.chunk_id))
-        shown |= used
-        passages.append(
-            NoticePassage(
-                chunk_id=str(h.chunk_id),
-                notice_id=h.notice_id,
-                notice_title=h.notice_title,
-                source_title=h.source_title,
-                page=h.page,
-                clause=h.clause,
-                content=content,
-                url=h.url,
-                score=round(h.score, 4),
+    returned: set[int] = set()  # Tool이 돌려준 문단의 chunk_id
+    try:
+        relevant = [h for h in hits if h.score >= MIN_PASSAGE_SCORE]
+        neighbors = await fetch_neighbors(session, relevant) if relevant else {}
+        shown: set[int] = set()
+        for h in relevant:
+            if h.chunk_id in shown:  # 앞 순위 문단에 이미 붙어 나왔다
+                continue
+            content, used = with_context(h, neighbors.get(h.chunk_id))
+            shown |= used
+            returned.add(h.chunk_id)
+            passages.append(
+                NoticePassage(
+                    chunk_id=str(h.chunk_id),
+                    notice_id=h.notice_id,
+                    notice_title=h.notice_title,
+                    source_title=h.source_title,
+                    page=h.page,
+                    clause=h.clause,
+                    content=content,
+                    url=h.url,
+                    score=round(h.score, 4),
+                )
             )
+    finally:
+        # 점수로 거르기 전 결과를 남긴다. 걸러진 점수도 있어야 MIN_PASSAGE_SCORE를 다시 정한다.
+        # 문단 위치는 LLM이 어떤 문단을 보고 답했는지 가르는 데 쓴다.
+        # 앞뒤 문단을 붙이다 실패해도 남긴다
+        record_search(
+            domain="policy",
+            operation="search_notices",
+            scores=[h.score for h in hits],
+            # chunk_id는 다시 적재하면 바뀌어 공고 ID를 남긴다
+            source_ids=[h.notice_id for h in hits],
+            hits=[
+                SearchHit(
+                    source_id=h.notice_id,
+                    page=h.page,
+                    clause=h.clause,
+                    score=h.score,
+                    returned=h.chunk_id in returned,
+                )
+                for h in hits
+            ],
         )
     logger.info(
         "policy_search_notices operation=%s policy_filters=%d results=%d below_min=%d "

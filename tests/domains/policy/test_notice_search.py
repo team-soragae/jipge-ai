@@ -295,6 +295,77 @@ async def test_filtered_passages_are_still_recorded(fake_search) -> None:
 
 
 @pytest.mark.anyio
+async def test_hit_positions_mark_returned_passages(fake_search, monkeypatch) -> None:
+    """찾은 문단마다 위치를 순위대로 남기고, Tool이 돌려준 문단만 returned다.
+
+    답변이 LLM 요약으로 바뀌어도 어떤 문단을 보고 답했는지 턴 기록에서 찾을 수 있어야 한다.
+    """
+    _, hits = fake_search
+    hits += [
+        _hit(11, 0.2),
+        _hit(12, 0.22, clause="Q13"),  # 11의 뒤 문단으로 붙어 나온다
+        _hit(30, 0.25, notice_id="SH_2026", page=36, clause=None),
+        _hit(40, 0.5),  # 점수가 낮아 뺀다
+    ]
+
+    async def neighbors(session, found):
+        return {11: Neighbors(after="뒤 문단")}
+
+    monkeypatch.setattr(service, "fetch_neighbors", neighbors)
+    log = start_llm_log()
+
+    result = await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    assert [p.chunk_id for p in result.data.passages] == ["11", "30"]
+    [found] = log.searches
+    assert found["hits"] == [
+        {
+            "sourceId": "MOLIT_YOUTH_MONTHLY_RENT_2026",
+            "page": 31,
+            "clause": "Q12",
+            "score": 0.8,
+            "returned": True,
+        },
+        {
+            "sourceId": "MOLIT_YOUTH_MONTHLY_RENT_2026",
+            "page": 31,
+            "clause": "Q13",
+            "score": 0.78,
+            "returned": False,
+        },
+        {"sourceId": "SH_2026", "page": 36, "clause": None, "score": 0.75, "returned": True},
+        {
+            "sourceId": "MOLIT_YOUTH_MONTHLY_RENT_2026",
+            "page": 31,
+            "clause": "Q12",
+            "score": 0.5,
+            "returned": False,
+        },
+    ]
+    assert all(hit.content not in str(log) for hit in hits)
+
+
+@pytest.mark.anyio
+async def test_search_is_recorded_when_neighbors_fail(fake_search, monkeypatch) -> None:
+    """앞뒤 문단을 가져오다 실패해도 검색 품질과 위치는 남는다. 돌려준 문단은 없다."""
+    _, hits = fake_search
+    hits.append(_hit(11, 0.2))
+
+    async def broken(session, found):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(service, "fetch_neighbors", broken)
+    log = start_llm_log()
+
+    with pytest.raises(RuntimeError):
+        await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    [found] = log.searches
+    assert (found["count"], found["topScore"]) == (1, 0.8)
+    assert [hit["returned"] for hit in found["hits"]] == [False]
+
+
+@pytest.mark.anyio
 async def test_empty_search_is_recorded(fake_search) -> None:
     log = start_llm_log()
 
@@ -302,6 +373,7 @@ async def test_empty_search_is_recorded(fake_search) -> None:
 
     [found] = log.searches
     assert (found["count"], found["topScore"], found["sourceIds"]) == (0, None, [])
+    assert found["hits"] == []
 
 
 @pytest.mark.anyio
