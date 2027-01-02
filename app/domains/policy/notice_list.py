@@ -7,7 +7,9 @@ REQ-028, D-29, D-31, 명세 docs/tools/policy_search_notices.md 5절.
   먼저, 그다음 마감 임박순이다.
 - 그런 공고가 없는 구는 가장 최근 공고 1건과
   다음 모집 예상 달(공고일의 다음 해 같은 달)을 보여 준다.
-- 서울 전체 공고(district가 NULL)는 구마다 반복하지 않고 한 묶음으로 한 번만 넣는다.
+- 서울 전체 공고(district가 NULL)는 구를 주지 않았을 때만 마지막에 한 묶음으로 넣는다.
+  구를 주면 그 구 공고만 보여 준다. 서울 전체 공고가 그 구 공고처럼 보이고,
+  다른 구를 찾아도 같은 공고가 반복되었다(2027-01-02 소민 요청).
 
 DB는 fetch_notice_rows만 읽고, 고르는 규칙(build_notice_list)은 DB 없이 테스트한다.
 """
@@ -16,7 +18,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.domains.policy.districts import DISTRICT_CODES_BY_NAME
@@ -59,15 +61,13 @@ class NoticeListOutcome:
 async def fetch_notice_rows(
     session: AsyncSession, districts: Sequence[str] | None
 ) -> list[NoticeRow]:
-    """구 이름 목록의 공고와 서울 전체 공고를 읽는다. districts가 None이면 전부 읽는다.
+    """구 이름 목록의 공고만 읽는다. districts가 None이면 서울 전체 공고까지 전부 읽는다.
 
     서울주거포털 안내 페이지(GUIDE_) 행은 공고가 아니라서 뺀다.
     """
     stmt = select(PolicyNotice).where(~PolicyNotice.notice_id.startswith(GUIDE_NOTICE_PREFIX))
     if districts is not None:
-        stmt = stmt.where(
-            or_(PolicyNotice.district.is_(None), PolicyNotice.district.in_(list(districts)))
-        )
+        stmt = stmt.where(PolicyNotice.district.in_(list(districts)))
     result = await session.scalars(stmt)
     return [
         NoticeRow(
@@ -157,10 +157,11 @@ def _to_notice(row: NoticeRow, status: ApplicationStatus, *, previous: bool, tod
 def build_notice_list(
     rows: Sequence[NoticeRow], districts: Sequence[str] | None, today: date
 ) -> NoticeListOutcome:
-    """구별 공고 묶음을 만든다. 순서: 요청한 구 순서, 마지막에 서울 전체.
+    """구별 공고 묶음을 만든다. 순서: 요청한 구 순서.
 
-    districts가 None(구를 주지 않음)이면 모집 중 공고가 있는 구만 코드순으로 보여 주고,
-    구별 최근 공고 대체는 하지 않는다. 서울 전체 묶음은 어느 경우든 대체 규칙을 쓴다.
+    districts를 주면 그 구 공고만 보여 주고, 공고가 없는 구는 최근 공고로 대신한다.
+    districts가 None(구를 주지 않음)이면 모집 중 공고가 있는 구만 코드순으로 보여 주고
+    (구별 최근 공고 대체는 하지 않음), 마지막에 서울 전체 묶음을 대체 규칙과 함께 넣는다.
     """
     by_district: dict[str | None, list[NoticeRow]] = {}
     for row in rows:
@@ -171,11 +172,11 @@ def build_notice_list(
             (d for d in by_district if d is not None),
             key=lambda d: DISTRICT_CODES_BY_NAME.get(d, d),
         )
+        groups.append(None)
         fallback_for_districts = False
     else:
         groups = list(districts)
         fallback_for_districts = True
-    groups.append(None)
 
     outcome = NoticeListOutcome(notices=[])
     for group in groups:

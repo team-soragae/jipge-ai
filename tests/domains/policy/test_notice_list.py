@@ -103,7 +103,7 @@ def test_citywide_group_shows_up_to_five() -> None:
     rows = [row(f"city{i}", district=None, apply_end=date(2027, 1, 2 + i)) for i in range(7)] + [
         row(f"mapo{i}", apply_end=date(2027, 1, 2 + i)) for i in range(5)
     ]
-    outcome = build_notice_list(rows, ["마포구"], TODAY)
+    outcome = build_notice_list(rows, None, TODAY)
     assert ids(outcome) == ["mapo0", "mapo1", "mapo2", "city0", "city1", "city2", "city3", "city4"]
 
 
@@ -119,15 +119,23 @@ def test_upcoming_within_30_days_only() -> None:
     assert outcome.notices[0].apply_status is ApplicationStatus.UPCOMING
 
 
-def test_districts_keep_request_order_and_citywide_last() -> None:
+def test_districts_keep_request_order_without_citywide() -> None:
+    """구를 주면 그 구 공고만 보여 준다. 서울 전체 공고가 그 구 공고처럼 보이지 않게 한다."""
     rows = [
         row("mapo"),
         row("gangnam", district="강남구"),
         row("city", district=None, provider="SEOUL"),
     ]
     outcome = build_notice_list(rows, ["강남구", "마포구"], TODAY)
-    assert ids(outcome) == ["gangnam", "mapo", "city"]
-    assert outcome.notices[-1].sigungu_code is None
+    assert ids(outcome) == ["gangnam", "mapo"]
+
+
+def test_district_without_notice_is_not_filled_with_citywide() -> None:
+    """구 공고가 0건이면 서울 전체 공고로 채우지 않는다. 다른 구를 찾아도 같은 공고가 반복됐다."""
+    rows = [row(f"city{i}", district=None, apply_end=date(2027, 1, 2 + i)) for i in range(3)]
+    outcome = build_notice_list(rows, ["강서구"], TODAY)
+    assert ids(outcome) == []
+    assert outcome.empty_for == ["강서구"]
 
 
 # ---------------------------------------------------------------------------
@@ -164,7 +172,7 @@ def test_expected_next_month(notice_date, expected) -> None:
 def test_district_without_any_notice_is_reported_empty() -> None:
     outcome = build_notice_list([row("mapo")], ["마포구", "강남구"], TODAY)
     assert ids(outcome) == ["mapo"]
-    assert outcome.empty_for == ["강남구", None]
+    assert outcome.empty_for == ["강남구"]
 
 
 def test_no_districts_shows_active_districts_only_without_fallback() -> None:
@@ -253,7 +261,7 @@ async def test_non_seoul_code_is_rejected(fake_rows) -> None:
 
 
 # ---------------------------------------------------------------------------
-# DB: 구 공고와 서울 전체 공고를 함께 읽는다
+# DB: 구를 주면 그 구 공고만, 주지 않으면 서울 전체 공고까지 읽는다
 # ---------------------------------------------------------------------------
 
 TEST_IDS = ["test_list_mapo", "test_list_gangnam", "test_list_city", "GUIDE_test_list"]
@@ -294,7 +302,7 @@ async def list_fixture():
 
 @pytest.mark.db
 @pytest.mark.anyio
-async def test_db_fetch_reads_district_and_citywide(list_fixture) -> None:
+async def test_db_fetch_reads_only_requested_districts(list_fixture) -> None:
     from app.db.session import get_sessionmaker
     from app.domains.policy.notice_list import fetch_notice_rows
 
@@ -303,7 +311,7 @@ async def test_db_fetch_reads_district_and_citywide(list_fixture) -> None:
         everything = await fetch_notice_rows(s, None)
 
     got = {r.notice_id for r in rows} & set(TEST_IDS)
-    assert got == {"test_list_mapo", "test_list_city"}
+    assert got == {"test_list_mapo"}
     # 서울주거포털 안내(GUIDE_) 행은 공고 목록에 나오지 않는다 (ai #52)
     assert {r.notice_id for r in everything} & set(TEST_IDS) == set(TEST_IDS[:3])
     assert all(r.collected_at is not None for r in rows)
