@@ -73,8 +73,15 @@ def describe_result(
 def _describe_notices(notices: list[dict[str, Any]], asked_codes: list[str]) -> str:
     """공고 목록에 맞는 문장. 이전 공고를 지금 모집 중인 것처럼 말하지 않는다(D-31).
 
-    Tool은 구를 말해도 서울 전체 공고를 함께 준다. 말한 구의 공고가 있는지는 여기서 확인한다.
+    Tool이 서울 전체 공고를 함께 줄 수 있어, 말한 구의 공고가 있는지 여기서 확인한다.
+    찾은 공고가 하나도 없으면 카드도 없으므로 카드를 보라고 하지 않는다.
     """
+    if not notices and asked_codes:
+        names = "·".join(SIGUNGU_NAMES[code] for code in asked_codes)
+        return (
+            f"지금 {names}만 따로 모집하는 공고는 없어요. 서울 전체에서 신청할 수 있는 공고는 "
+            "'서울 전체 공고 찾아줘'라고 말씀해 주세요."
+        )
     if not notices:
         return "공고를 찾지 못했어요."
     current = [notice for notice in notices if not notice["is_previous"]]
