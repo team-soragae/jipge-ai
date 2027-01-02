@@ -101,6 +101,7 @@ async def test_trace_describes_turn_without_private_values(reports, monkeypatch)
         "source": "llm",
         "fallbackReason": None,
         "task": "RECOMMEND_REGIONS",
+        "extraTasks": [],
         "slots": [
             {"scope": "conditions", "path": "commute.maxMinutes", "value": 50},
             {"scope": "conditions", "path": "work.address", "masked": True},

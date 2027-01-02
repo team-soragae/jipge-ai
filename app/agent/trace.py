@@ -138,6 +138,7 @@ class TurnTrace:
             "source": "keyword" if reason else "llm",
             "fallbackReason": reason,
             "task": self.intent.task,
+            "extraTasks": self.intent.extra_tasks,
             "slots": slots,
             "droppedPaths": sorted(f"{scope}.{path}" for scope, path in dropped),
         }

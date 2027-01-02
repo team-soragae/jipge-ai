@@ -23,6 +23,16 @@ from app.agent.cards import (
     build_region_card,
     build_risk_input_card,
 )
+from app.agent.chain import (
+    NO_REGION_TEXT,
+    NOTICES_FAILED_TEXT,
+    WAIT_REGION_TEXT,
+    choose_districts,
+    describe_districts,
+    explain_not_done,
+    order_tasks,
+    wants_region_notices,
+)
 from app.agent.condition_text import add_condition_text, describe_start
 from app.agent.conditions import (
     apply_start_conditions,
@@ -68,6 +78,7 @@ from app.agent.result_text import (
 )
 from app.agent.start_conditions import StartConditions
 from app.agent.tool_runner import (
+    ToolRun,
     get_risk_report,
     run_tool,
     search_law,
@@ -217,7 +228,7 @@ async def _answer_message(
         # 조건을 저장하기 전에 정한다. 작업이 없으면 조건도 저장하지 않는다
         intent = trace.final_intent = continue_region(intent)
     pending = saved_state.get("pendingQuestion")
-    intent = trace.final_intent = treat_as_what_if(resume_task(intent, pending))
+    intent = trace.final_intent = order_tasks(treat_as_what_if(resume_task(intent, pending)))
     if pending and intent.task not in (None, pending["task"]):
         pending = None  # 다른 작업을 말했다. 앞 질문의 답을 더 기다리지 않는다
     # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
@@ -235,12 +246,12 @@ async def _answer_message(
     elif handler is None:
         answer = UNSUPPORTED_TEXT
     else:
-        tool_name, build_card = handler
+        tool_name, _ = handler
         run = None
-        trace.start_tool(tool_name)
+        conditions = conditions_for_tool(state, intent)
         try:
-            run = await run_tool(
-                tool_name, conditions_for_tool(state, intent), today_kst(), supposed
+            run, component = await _run_card_tool(
+                key, intent.task, conditions, components, results, trace, supposed
             )
         except JipgeError as error:
             # 조건을 고치면 되는 오류는 안내하고 정상으로 끝낸다. 나머지는 턴 실패다
@@ -251,21 +262,7 @@ async def _answer_message(
             # 받지 못한 조건만 빼고 저장한다. "반영했어요"라고 말하지도 않는다
             intent = drop_conditions(intent, rejected_paths(error))
             state = update_state(saved_state, text, intent)
-        if run and run.called:
-            card = build_card(run.result)
-            component = _card_event(to_what_if_card(card, supposed) if supposed else card)
-            trace.finish_tool(run, component["resultId"])
-            await publish_event(key, "card", component)
-            components.append(component)
-            results.append(
-                {
-                    "resultId": component["resultId"],
-                    "tool": RESULT_TOOL_NAMES[tool_name],
-                    "input": run.saved_input,
-                    "output": run.result,
-                    "isWhatIf": bool(supposed),
-                }
-            )
+        if run and component:
             if supposed:
                 answer = describe_what_if(run.result)
             else:
@@ -274,11 +271,17 @@ async def _answer_message(
                 answer = SAME_NOTICES_TEXT
             pending = None
         elif run:
-            trace.finish_tool(run, None)
             # Tool을 부르지 않았으니 카드도 저장할 결과도 없다(공통 계약 7.4절)
             missing = run.result["missing_fields"]
             answer = ask_missing(missing)
             pending = make_pending(intent.task, [field["path"] for field in missing])
+        if wants_region_notices(intent):
+            regions = run.result["data"]["regions"] if run and component else None
+            notices = await _find_region_notices(key, intent, regions, components, results, trace)
+            answer = f"{answer}\n\n{notices}"
+    not_done = explain_not_done(intent)
+    if not_done:
+        answer = f"{answer}\n\n{not_done}"
     unused_rent = explain_unused_rent(text, intent, state)
     if unused_rent:
         answer = f"{answer}\n{unused_rent}"
@@ -286,6 +289,71 @@ async def _answer_message(
     if state.get("pendingQuestion") != pending:
         state = {**state, "pendingQuestion": pending}
     return answer, state
+
+
+async def _run_card_tool(
+    key: str,
+    task: TaskName,
+    conditions: dict[str, Any],
+    components: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+    trace: TurnTrace,
+    supposed: dict[str, Any] | None = None,
+) -> tuple[ToolRun, dict[str, Any] | None]:
+    """Tool을 실행해 카드를 보내고 (실행 결과, 카드)를 돌려준다. 조건이 부족하면 카드는 None."""
+    tool_name, build_card = TASK_HANDLERS[task]
+    trace.start_tool(tool_name)
+    run = await run_tool(tool_name, conditions, today_kst(), supposed)
+    if not run.called:
+        trace.finish_tool(run, None)
+        return run, None
+    card = build_card(run.result)
+    component = _card_event(to_what_if_card(card, supposed) if supposed else card)
+    trace.finish_tool(run, component["resultId"])
+    await publish_event(key, "card", component)
+    components.append(component)
+    results.append(
+        {
+            "resultId": component["resultId"],
+            "tool": RESULT_TOOL_NAMES[tool_name],
+            "input": run.saved_input,
+            "output": run.result,
+            "isWhatIf": bool(supposed),
+        }
+    )
+    return run, component
+
+
+async def _find_region_notices(
+    key: str,
+    intent: Intent,
+    regions: list[dict[str, Any]] | None,
+    components: list[dict[str, Any]],
+    results: list[dict[str, Any]],
+    trace: TurnTrace,
+) -> str:
+    """추천한 동네의 구에서 공고를 찾아 카드를 보내고 안내 문장을 돌려준다(REQ-028).
+
+    regions가 None이면 추천을 실행하지 못한 것이다. 추천이 없으면 서울 전체로 넓혀 찾지 않는다.
+    """
+    if regions is None:
+        return WAIT_REGION_TEXT
+    if not regions:
+        return NO_REGION_TEXT
+    codes = choose_districts(intent, regions)
+    # 이 공고 검색에만 쓴다. 추천한 구를 사용자가 말한 희망 지역으로 저장하지 않는다
+    conditions = {"region": {"sigunguCodes": codes}}
+    try:
+        run, _ = await _run_card_tool(
+            key, TaskName.FIND_NOTICES, conditions, components, results, trace
+        )
+    # DB 장애처럼 JipgeError가 아닌 오류도 있다. 이미 끝낸 추천은 지켜야 해서 넓게 잡는다(REQ-022)
+    except Exception as error:
+        trace.fail_tool(error)
+        logger.warning("추천 뒤 공고 찾기 실패: %s", type(error).__name__)
+        return NOTICES_FAILED_TEXT
+    found = describe_result("policy_search_notices", run.result, run.saved_input)
+    return f"{describe_districts(codes)} {found}"
 
 
 async def _start_risk_analysis(
