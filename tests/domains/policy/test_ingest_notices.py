@@ -166,3 +166,42 @@ async def test_db_save_replaces_chunks_on_rerun(clean_test_notice) -> None:
     assert notice.notice_year == 2026
     assert [(r.page, r.clause, r.content) for r in rows] == [(3, None, "새 본문")]
     assert rows[0].embedding_model == EMBEDDING_MODEL
+
+
+class RecordingEmbedder:
+    """임베딩한 글을 기록하는 가짜. 실제 API를 부르지 않는다."""
+
+    from app.domains.policy.embedding import EmbeddingProvider
+
+    provider = EmbeddingProvider.GEMINI
+    model = "gemini-embedding-001"
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def embed(self, texts, *, kind):  # noqa: ANN001
+        from app.domains.policy.embedding import EmbeddingResult
+
+        self.sent += texts
+        return EmbeddingResult([[float(len(x))] for x in texts], 10 * len(texts), 0.15)
+
+
+@pytest.mark.anyio
+async def test_embed_and_save_reuses_stored_vectors_for_same_text() -> None:
+    """청크 규칙을 바꿔도 글이 같은 청크는 DB 벡터를 쓰고, 바뀐 청크만 임베딩한다(chunk-v2)."""
+    from app.domains.policy.batch.ingest_notices import embed_and_save
+
+    same = NoticeChunk(SEOUL.notice_id, "공고문", 1, "자격", "그대로인 문단")
+    changed = NoticeChunk(SEOUL.notice_id, "공고문", 2, "자격", "○ 입주자 띄어쓰기를 고친 문단")
+    embedder = RecordingEmbedder()
+
+    total = await embed_and_save(
+        [(SEOUL, [same, changed])],
+        embedder,
+        to_db=False,
+        to_cache=False,
+        reuse={same.embedding_text: [0.5]},
+    )
+
+    assert embedder.sent == [changed.embedding_text]
+    assert total == 10

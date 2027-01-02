@@ -114,3 +114,26 @@ def test_table_header_not_added_after_table_ends() -> None:
     lines = ["순위 | 기준", "1순위 | 100%", "표가 끝난 뒤 본문 " + "가" * 80, "나" * 90]
     chunks = chunk_pages([(1, "\n".join(lines))], [], max_chars=120)
     assert chunks[-1].content.splitlines()[0] != "순위 | 기준"
+
+
+def test_table_row_with_multiline_cell_is_not_split() -> None:
+    """칸 안 글이 여러 줄인 행은 통째로 다음 청크로 넘긴다 (chunk-v2). 청년안심주택 안내 표 모양."""
+    header = "순위 | 자격 | 소득요건 | 자산요건"
+    lines = [
+        "설명 " + "가" * 70,
+        header,
+        "1순위 | · 생계·의료·주거급여 수급자 가구",
+        "· 보호대상 한부모 가족",
+        "· 차상위계층 가구 | 순위자격을 입증하면 소득·자산 심사 없음",
+        "2순위 | 일반 | 본인과 부모의 월평균소득 100% 이하 | 34,500만원 이하",
+    ]
+    chunks = chunk_pages([(1, "\n".join(lines))], [], max_chars=140)
+    contents = [c.content.splitlines() for c in chunks]
+    # 칸 안 둘째 줄(·로 시작)로 시작하는 청크가 없다. 행 머리와 떨어지지 않았다
+    assert all(not c[0].startswith("·") for c in contents)
+    row = next(c for c in contents if "1순위 | · 생계·의료·주거급여 수급자 가구" in c)
+    assert row[0] == header
+    assert "· 보호대상 한부모 가족" in row
+    # 머리글만 앞 청크 끝에 남지 않는다
+    assert all(c[-1] != header for c in contents)
+    assert any(c[0] == header and any(x.startswith("2순위") for x in c) for c in contents)

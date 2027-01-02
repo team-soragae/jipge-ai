@@ -223,6 +223,37 @@ async def unchanged_notices(
     return same
 
 
+async def stored_vectors(
+    plan: list[tuple[NoticeSpec, list[NoticeChunk]]], embedding_model: str
+) -> dict[str, list[float]]:
+    """DB에 같은 모델로 이미 임베딩한 청크의 벡터. 키는 임베딩에 넣은 글(embedding_text).
+
+    청크 규칙을 바꿔도 내용이 그대로인 청크가 많다.
+    같은 글은 같은 벡터가 나오므로 다시 부르지 않는다.
+    """
+    from sqlalchemy import select
+
+    from app.db.session import get_sessionmaker
+    from app.domains.policy.models import PolicyNoticeChunk
+
+    ids = [spec.notice_id for spec, _ in plan]
+    if not ids:
+        return {}
+    async with get_sessionmaker()() as session:
+        rows = (
+            await session.scalars(
+                select(PolicyNoticeChunk).where(
+                    PolicyNoticeChunk.notice_id.in_(ids),
+                    PolicyNoticeChunk.embedding_model == embedding_model,
+                )
+            )
+        ).all()
+    return {
+        embedding_input(r.source_title, r.clause, r.content): [float(x) for x in r.embedding]
+        for r in rows
+    }
+
+
 # ---------------------------------------------------------------------------
 # 실행
 # ---------------------------------------------------------------------------
@@ -257,11 +288,14 @@ async def embed_and_save(
     to_db: bool,
     to_cache: bool,
     skip: frozenset[str] = frozenset(),
+    reuse: dict[str, list[float]] | None = None,
 ) -> int | None:
     """공고별로 임베딩하고 저장한다. 실제 토큰 합계를 돌려준다(측정 불가면 None).
 
     skip에 든 문서는 임베딩하지 않고 공고 행(제목·접수 상태 등)만 고친다. DB 저장일 때만 쓴다.
+    reuse에 같은 글이 있는 청크는 그 벡터를 쓰고, 나머지 청크만 임베딩한다.
     """
+    reuse = reuse or {}
     price = PROVIDERS[embedder.provider].price_per_1m_usd
     today = date.today()
     total: int | None = 0
@@ -271,18 +305,23 @@ async def embed_and_save(
             await save(spec, None, [], embedder.model, today)
             logger.info("%s: 청크가 DB와 같아 임베딩 건너뜀(공고 행만 갱신)", spec.notice_id)
             continue
-        result = await embedder.embed([c.embedding_text for c in chunks], kind="document")
+        texts = [c.embedding_text for c in chunks]
+        new_texts = list(dict.fromkeys(x for x in texts if x not in reuse))
+        result = await embedder.embed(new_texts, kind="document") if new_texts else None
+        fresh = dict(zip(new_texts, result.vectors, strict=True)) if result else {}
+        vectors = [reuse.get(x) or fresh[x] for x in texts]
         if to_db:
-            await save(spec, chunks, result.vectors, embedder.model, today)
-        all_vectors += result.vectors
-        total = (
-            None if total is None or result.total_tokens is None else total + result.total_tokens
-        )
+            await save(spec, chunks, vectors, embedder.model, today)
+        all_vectors += vectors
+        used = 0 if result is None else result.total_tokens
+        total = None if total is None or used is None else total + used
         logger.info(
-            "%s: 청크 %d개 임베딩, 실제 사용량 %s",
+            "%s: 청크 %d개 중 %d개 임베딩(%d개는 DB 벡터 재사용), 실제 사용량 %s",
             spec.notice_id,
             len(chunks),
-            cost_line(result.total_tokens, price),
+            len(new_texts),
+            len(texts) - len([x for x in texts if x not in reuse]),
+            cost_line(used, price),
         )
     if to_cache:
         rows = cached_rows(plan, all_vectors)
@@ -370,11 +409,14 @@ def log_plan(plan: list[tuple[NoticeSpec, list[NoticeChunk]]], samples: int) -> 
 
 async def check_unchanged(
     plan: list[tuple[NoticeSpec, list[NoticeChunk]]], embedding_model: str
-) -> set[str]:
+) -> tuple[set[str], dict[str, list[float]]]:
+    """(그대로인 문서 ID, 다시 쓸 수 있는 청크 벡터)."""
     from app.db.session import dispose_engine
 
     try:
-        return await unchanged_notices(plan, embedding_model)
+        same = await unchanged_notices(plan, embedding_model)
+        todo = [(s, c) for s, c in plan if s.notice_id not in same]
+        return same, await stored_vectors(todo, embedding_model)
     finally:
         await dispose_engine()
 
@@ -431,15 +473,25 @@ def main() -> None:
 
     model = PROVIDERS[next(iter(PROVIDERS))].model
     skip: set[str] = set()
+    reuse: dict[str, list[float]] = {}
     if args.store == "db" and not args.force:
         try:
-            skip = asyncio.run(check_unchanged(plan, model))
+            skip, reuse = asyncio.run(check_unchanged(plan, model))
         except Exception as e:  # DB가 없으면 전부 새로 넣는 것으로 본다
             logger.warning("DB와 비교하지 못해 전부 임베딩하는 것으로 계산한다: %s", e)
     todo = [(s, c) for s, c in plan if s.notice_id not in skip]
     if skip:
         logger.info("DB와 같아 임베딩하지 않을 문서 %d개: %s", len(skip), ", ".join(sorted(skip)))
-    tokens = count_tokens([c.embedding_text for _, chunks in todo for c in chunks])
+    todo_texts = [c.embedding_text for _, chunks in todo for c in chunks]
+    new_texts = list(dict.fromkeys(x for x in todo_texts if x not in reuse))
+    if todo:
+        logger.info(
+            "바뀐 문서의 청크 %d개 중 %d개는 DB 벡터를 다시 쓰고 %d개만 임베딩한다",
+            len(todo_texts),
+            len(todo_texts) - len([x for x in todo_texts if x not in reuse]),
+            len(new_texts),
+        )
+    tokens = count_tokens(new_texts)
     for provider, ps in PROVIDERS.items():
         # Gemini 토크나이저와 달라 cl100k 기준 근사값이다
         logger.info(
@@ -460,6 +512,7 @@ def main() -> None:
             to_db=args.store in ("both", "db"),
             to_cache=args.store in ("both", "cache"),
             skip=frozenset(skip),
+            reuse=reuse,
         )
     )
     price = PROVIDERS[embedder.provider].price_per_1m_usd
