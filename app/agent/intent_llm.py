@@ -3,24 +3,21 @@
 모델은 2026-12-29 비교셋 34문장으로 임시 선정했다(ai#23). 추론 설정과 시간 제한은 그때와 같다.
 """
 
-import asyncio
 import logging
-import time
 from collections.abc import Awaitable, Callable
 from functools import lru_cache
 from typing import Any
 
-from langchain_core.callbacks import UsageMetadataCallbackHandler
 from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.agent.intent import Intent, IntentLLM
+from app.agent.llm_call import call_model
 from app.agent.llm_limit import take_llm_call
 from app.agent.prompts import INTENT_PROMPT
 from app.core.config import get_settings
-from app.core.llm_log import classify_error, record_call
 
 logger = logging.getLogger(__name__)
 
@@ -55,35 +52,15 @@ def make_intent_llm(
     """
 
     async def call(text: str) -> Intent:
-        if before_call:
-            await before_call()
-        messages = [("system", INTENT_PROMPT), ("human", text)]
-        usage = UsageMetadataCallbackHandler()  # 호출마다 새로 만든다. 다시 쓰면 토큰이 합쳐진다
-        started = time.monotonic()
-        error_type = None
-        try:
-            result = await asyncio.wait_for(
-                model.ainvoke(messages, config={"callbacks": [usage]}), timeout_seconds
-            )
-            if not isinstance(result, Intent):  # 답이 비면 None이 온다
-                raise ValueError("LLM 답이 Intent 형식이 아니다")
-            return result
-        except asyncio.CancelledError:  # 턴 전체의 시간 제한에 걸렸다
-            error_type = "CANCELLED"
-            raise
-        except Exception as exc:
-            error_type = classify_error(exc)
-            raise
-        finally:
-            record_call(
-                domain="agent",
-                kind="LLM",
-                operation="extract_intent",
-                model=INTENT_MODEL,
-                latency_ms=round((time.monotonic() - started) * 1000),
-                usage=next(iter(usage.usage_metadata.values()), None),
-                error_type=error_type,
-            )
+        return await call_model(
+            model,
+            [("system", INTENT_PROMPT), ("human", text)],
+            Intent,
+            model_name=INTENT_MODEL,
+            operation="extract_intent",
+            timeout_seconds=timeout_seconds,
+            before_call=before_call,
+        )
 
     return call
 

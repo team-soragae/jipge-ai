@@ -13,12 +13,14 @@ from httpx import Response
 from app.agent import tool_runner
 from app.agent.follow_up import SAME_NOTICES_TEXT
 from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
+from app.agent.llm_limit import LLMCallLimitError
+from app.agent.report_llm import LawNote, ReportAnswer
+from app.agent.report_text import NO_LAW_TEXT, NO_REPORT_TEXT
 from app.agent.what_if import ASK_SUPPOSED_TEXT
 from app.api import agent
 from app.api.agent import (
     RISK_INPUT_TEXT,
     RISK_LOGIN_TEXT,
-    RISK_REPORT_GUIDE,
     UNSUPPORTED_TEXT,
     MessageInput,
     OnboardingInput,
@@ -27,6 +29,7 @@ from app.api.agent import (
 )
 from app.clients import spring
 from app.clients.jwks import UpstreamUnavailableError
+from app.core.exceptions import ExternalAPIError
 from app.domains.housing.workplace import HousingAddressOutOfRangeError
 from app.schemas.tool_result import ToolResult
 from app.tools.mock_results import load_mock_result
@@ -54,7 +57,13 @@ def test_split_tokens_join_back(text: str) -> None:
 # ---------------------------------------------------------------------------
 # _run_turn: 의도 → 카드 → 문장 → 완료 보고
 # ---------------------------------------------------------------------------
-TURN = {"turnId": "t_1", "turnToken": "turn-token", "stateVersion": 3, "state": {}}
+TURN = {
+    "turnId": "t_1",
+    "turnToken": "turn-token",
+    "subject": {"type": "MEMBER", "id": "1"},
+    "stateVersion": 3,
+    "state": {},
+}
 
 
 async def run_message(turn: dict[str, Any], text: str) -> None:
@@ -118,6 +127,7 @@ def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(agent, "TOKEN_DELAY_SECONDS", 0)
     # .env에 키가 있어도 테스트에서 실제 Gemini를 부르지 않는다
     monkeypatch.setattr(agent, "get_intent_llm", lambda: None)
+    monkeypatch.setattr(agent, "get_report_llm", lambda: None)
     return calls
 
 
@@ -1136,7 +1146,7 @@ async def test_what_if_without_value_asks_what_changes(run_turn_calls, monkeypat
 # ---------------------------------------------------------------------------
 # 위험분석 시작: 회원에게 입력 카드만 보낸다 (Refs #26, REQ-042)
 # ---------------------------------------------------------------------------
-MEMBER_TURN = {**TURN, "state": SAVED_STATE, "subject": {"type": "MEMBER", "id": "1"}}
+MEMBER_TURN = {**TURN, "state": SAVED_STATE}
 
 
 def sent_cards(calls: dict[str, list[Any]]) -> list[dict[str, Any]]:
@@ -1184,9 +1194,142 @@ async def test_guest_gets_login_guide_without_card(run_turn_calls, monkeypatch) 
     assert sent_cards(run_turn_calls) == []
 
 
-@pytest.mark.anyio
-async def test_report_question_is_not_answered_yet(run_turn_calls, monkeypatch) -> None:
+# ---------------------------------------------------------------------------
+# 위험분석 보고서 질문: 이 대화의 최근 보고서를 읽어 답한다 (Refs #26, REQ-044)
+# ---------------------------------------------------------------------------
+REPORT_ID = "res_01JEXAMPAAAAAAAAAAAAAAAAAA"
+REPORT_STATE = {
+    **SAVED_STATE,
+    "shownResults": [{"componentId": "cmp_1", "resultId": REPORT_ID, "type": "RiskReportCard"}],
+}
+REPORT_TURN = {**MEMBER_TURN, "state": REPORT_STATE}
+REPORT_DATA = {
+    "address_masked": "마포구 월드컵로",
+    "overall_level_label": "확인 필요",
+    "summary": "확인이 필요한 항목이 1건 있어요.",
+    "findings": [],
+    "unchecked_items": [],
+    "notices": [],
+}
+
+
+@pytest.fixture
+def report_calls(monkeypatch) -> list[tuple[Any, ...]]:
+    """보고서 조회를 가짜로 바꾸고 받은 인자를 모은다."""
+    calls: list[tuple[Any, ...]] = []
+
+    async def fake_get(report_id, sections, member_id, evaluation_date) -> tool_runner.ToolRun:
+        calls.append((report_id, sections, member_id))
+        result = {"status": "OK", "data": REPORT_DATA, "missing_fields": []}
+        return tool_runner.ToolRun(result, {"source_result_id": report_id}, called=True)
+
+    monkeypatch.setattr(agent, "get_risk_report", fake_get)
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(TaskName.ASK_RISK_REPORT))
-    await run_message(MEMBER_TURN, "확인 필요가 왜 나왔어?")
-    assert run_turn_calls["answer"] == [RISK_REPORT_GUIDE]
+    return calls
+
+
+@pytest.mark.anyio
+async def test_report_question_is_answered_without_card(run_turn_calls, report_calls) -> None:
+    await run_message(REPORT_TURN, "근저당이 왜 확인 필요야?")
+
+    assert report_calls == [(REPORT_ID, ["FINDING:MORTGAGE"], "1")]
+    assert "마포구 월드컵로" in run_turn_calls["answer"][0]
     assert sent_cards(run_turn_calls) == []
+    assert run_turn_calls["results"] == [[]]
+    assert run_turn_calls["state"] == [REPORT_STATE]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("turn", "answer"),
+    [
+        (MEMBER_TURN, NO_REPORT_TEXT),
+        ({**REPORT_TURN, "subject": {"type": "GUEST", "id": "g_1"}}, RISK_LOGIN_TEXT),
+    ],
+    ids=["보고서-없음", "비회원"],
+)
+async def test_report_is_not_read(run_turn_calls, report_calls, turn, answer) -> None:
+    await run_message(turn, "확인 필요가 왜 나왔어?")
+    assert run_turn_calls["answer"] == [answer]
+    assert report_calls == []
+
+
+@pytest.mark.anyio
+async def test_report_failure_is_told(run_turn_calls, report_calls, monkeypatch) -> None:
+    """실패를 숨기거나 보고서 내용을 지어내지 않는다(C5)."""
+
+    async def broken(*args: Any) -> None:
+        raise ExternalAPIError("지금은 보고서를 불러올 수 없어요.")
+
+    monkeypatch.setattr(agent, "get_risk_report", broken)
+    await run_message(REPORT_TURN, "확인 필요가 왜 나왔어?")
+    assert run_turn_calls["answer"] == ["지금은 보고서를 불러올 수 없어요."]
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+LAW_PASSAGES = [
+    {
+        "law_name": "주택임대차보호법",
+        "article": article,
+        "title": "보증금",
+        "text": "원문",
+        "url": f"https://www.law.go.kr/{article}",
+    }
+    for article in ("제3조의2", "제8조")
+]
+
+
+@pytest.fixture
+def report_llm(report_calls, monkeypatch) -> dict[str, Any]:
+    """법령 검색과 답변 LLM을 가짜로 바꾼다. 값을 바꾸면 실패를 흉내 낼 수 있다."""
+    fake: dict[str, Any] = {"law_error": None, "llm_error": None, "questions": [], "laws": None}
+
+    async def fake_search(question: str, evaluation_date: Any) -> tool_runner.ToolRun:
+        fake["questions"].append(question)
+        if fake["law_error"]:
+            raise fake["law_error"]
+        result = {"status": "OK", "data": {"passages": LAW_PASSAGES}, "missing_fields": []}
+        return tool_runner.ToolRun(result, {}, called=True)
+
+    async def llm(question: str, data: Any, laws: list[dict[str, Any]]) -> ReportAnswer:
+        fake["questions"].append(question)
+        fake["laws"] = laws
+        if fake["llm_error"]:
+            raise fake["llm_error"]
+        notes = [LawNote(number=2, explanation="조항 설명이에요.")] * 2 if laws else []
+        return ReportAnswer(laws=notes, answer="LLM 설명이에요.")
+
+    monkeypatch.setattr(agent, "search_law", fake_search)
+    monkeypatch.setattr(agent, "get_report_llm", lambda: llm)
+    return fake
+
+
+@pytest.mark.anyio
+async def test_report_answer_uses_llm_and_selected_law(run_turn_calls, report_llm) -> None:
+    await run_message(REPORT_TURN, "보증금 3억 원인데 근저당 괜찮아?")
+
+    [answer] = run_turn_calls["answer"]
+    assert "LLM 설명이에요." in answer
+    assert answer.count("제8조(보증금)") == 1
+    assert "제3조의2" not in answer
+    # 금액은 검색에도 LLM에도 보내지 않는다
+    assert report_llm["questions"] == ["보증금 인데 근저당 괜찮아?"] * 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error", [ExternalAPIError(), TimeoutError()])
+async def test_law_failure_still_answers_from_report(run_turn_calls, report_llm, error) -> None:
+    report_llm["law_error"] = error
+    await run_message(REPORT_TURN, "근저당 괜찮아?")
+    assert report_llm["laws"] == []
+    assert "LLM 설명이에요." in run_turn_calls["answer"][0]
+    assert NO_LAW_TEXT in run_turn_calls["answer"][0]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error", [ValueError("BANNED"), TimeoutError(), LLMCallLimitError()])
+async def test_llm_failure_uses_fixed_answer(run_turn_calls, report_llm, error) -> None:
+    report_llm["llm_error"] = error
+    await run_message(REPORT_TURN, "근저당 괜찮아?")
+    assert REPORT_DATA["summary"] in run_turn_calls["answer"][0]
+    assert run_turn_calls["events"][-1][0] == "done"
