@@ -1653,6 +1653,7 @@ def talk(run_turn_calls, linked, monkeypatch):
     meanings = {
         "강서구 공고 찾아줘": (TaskName.FIND_NOTICES, "강서구"),
         "공고 찾아줘": (TaskName.FIND_NOTICES, None),
+        "동대문구 지원정책 알려줘": (TaskName.FIND_NOTICES, None),  # LLM이 구를 빠뜨렸다
         "부산 공고 찾아줘": (TaskName.FIND_NOTICES, None),
         "수원시랑 강서구 공고 찾아줘": (TaskName.FIND_NOTICES, "강서구"),
     }
@@ -1684,6 +1685,14 @@ def searched(linked: dict[str, Any]) -> list[list[str]]:
 async def test_yes_searches_all_seoul(run_turn_calls, linked, talk) -> None:
     await talk("강서구 공고 찾아줘", "응")
     assert searched(linked) == [["11500"], []]
+
+
+@pytest.mark.anyio
+async def test_district_dropped_by_llm_is_still_searched(run_turn_calls, linked, talk) -> None:
+    """LLM이 구를 빠뜨려도 서울 전체가 아니라 말한 구에서 찾는다."""
+    [answer] = await talk("동대문구 지원정책 알려줘")
+    assert searched(linked) == [["11230"]]
+    assert "동대문구만 따로 모집하는 공고는 없어요" in answer
 
 
 @pytest.mark.anyio
