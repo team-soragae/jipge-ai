@@ -96,6 +96,8 @@ router = APIRouter(tags=["agent"])
 
 TURN_EVENTS_KEY = "turn:{turn_id}:events"
 TOKEN_DELAY_SECONDS = 0.05  # token 사이 쉬는 시간. 화면에서 글자가 흐르는 속도
+# 답변 하나에서 쉬는 시간의 합. 공고 원문처럼 긴 답변은 더 빨리 흐르게 한다
+MAX_TOTAL_DELAY_SECONDS = 3.0
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +192,11 @@ def _split_tokens(text: str) -> list[str]:
     """문장을 단어 조각으로 나눈다. 조각을 다 붙이면 원래 문장이 된다."""
     words = text.split(" ")
     return [word + " " for word in words[:-1]] + [words[-1]]
+
+
+def _token_delay(count: int) -> float:
+    """token 하나를 보내기 전에 쉬는 시간. 합이 MAX_TOTAL_DELAY_SECONDS를 넘지 않게 줄인다."""
+    return min(TOKEN_DELAY_SECONDS, MAX_TOTAL_DELAY_SECONDS / count)
 
 
 async def _answer_message(
@@ -436,8 +443,10 @@ async def _run_turn(
                 answer, state = await _answer_message(
                     key, turn, turn_input.text, components, results, trace
                 )
-            for piece in _split_tokens(answer):
-                await asyncio.sleep(TOKEN_DELAY_SECONDS)
+            pieces = _split_tokens(answer)
+            delay = _token_delay(len(pieces))
+            for piece in pieces:
+                await asyncio.sleep(delay)
                 await publish_event(key, "token", {"text": piece})
 
         trace.stage = "SAVE"

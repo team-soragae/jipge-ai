@@ -26,6 +26,7 @@ from app.api.agent import (
     OnboardingInput,
     _run_turn,
     _split_tokens,
+    _token_delay,
 )
 from app.clients import spring
 from app.clients.jwks import UpstreamUnavailableError
@@ -52,6 +53,15 @@ def test_split_tokens(text: str, expected: list[str]) -> None:
 def test_split_tokens_join_back(text: str) -> None:
     # 조각을 다 붙이면 원래 문장이어야 화면에 같은 답변이 그려진다
     assert "".join(_split_tokens(text)) == text
+
+
+@pytest.mark.parametrize(
+    ("count", "total"),
+    [(1, 0.05), (20, 1.0), (60, 3.0), (61, 3.0), (400, 3.0)],
+)
+def test_token_delay_limits_total(count: int, total: float) -> None:
+    # 짧은 답변은 원래 속도로, 긴 답변은 합이 3초를 넘지 않게 보낸다
+    assert _token_delay(count) * count == pytest.approx(total)
 
 
 # ---------------------------------------------------------------------------
