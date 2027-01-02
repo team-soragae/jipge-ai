@@ -59,7 +59,7 @@ def describe_result(
     if tool_name == "policy_search_notices":
         answer = _describe_notices(result["data"]["notices"], (tool_input or {})["district_codes"])
     elif (tool_name, status) == ("housing_recommend_regions", "NO_RESULT"):
-        # 카드는 "아래 답변의 제안을 참고해 주세요"라고만 적는다. 제안은 답변에 있어야 보인다
+        # 카드는 답변의 제안을 참고하라고만 적는다. 제안은 답변에 있어야 보인다
         suggestions = describe_relax(result["data"]["relax_suggestions"])
         if suggestions:
             answer = f"조건에 맞는 동네가 없어요. {suggestions}"

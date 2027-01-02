@@ -193,6 +193,9 @@ async def test_run_turn_sends_card_for_intent(
     cards = [data["type"] for event, data in events if event == "card"]
     answer = "".join(data["text"] for event, data in events if event == "token")
     assert cards == ([expected_card] if expected_card else [])
+    # 답변 글을 모두 보낸 뒤에 카드를 보낸다(인터페이스 명세 4.2)
+    names = [event for event, _ in events]
+    assert names == ["token"] * names.count("token") + ["card"] * len(cards) + ["done"]
     assert (answer == UNSUPPORTED_TEXT) == (expected_card is None)
     assert events[-1][0] == "done"
 
@@ -237,9 +240,9 @@ def failures(run_turn_calls, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, 
 
 @pytest.mark.anyio
 async def test_run_turn_stops_after_time_limit(run_turn_calls, failures, monkeypatch) -> None:
-    """제한을 넘으면 멈추고 TIMEOUT으로 끝낸다. 이미 보낸 카드와 결과는 실패 보고에 남긴다."""
+    """제한을 넘으면 멈추고 TIMEOUT으로 끝낸다. 이미 만든 카드는 보내고 실패 보고에도 남긴다."""
     monkeypatch.setattr(agent, "TURN_TIMEOUT_SECONDS", 0.2)
-    monkeypatch.setattr(agent, "TOKEN_DELAY_SECONDS", 60)  # 카드를 보낸 뒤 문장에서 멈추게 한다
+    monkeypatch.setattr(agent, "TOKEN_DELAY_SECONDS", 60)  # 카드를 만든 뒤 문장에서 멈추게 한다
 
     await run_message({**TURN, "state": READY_STATE}, "동네 추천해줘")
 
@@ -253,6 +256,27 @@ async def test_run_turn_stops_after_time_limit(run_turn_calls, failures, monkeyp
     assert [c["resultId"] for c in report["components"]] == [card["resultId"]]
     assert [r["resultId"] for r in report["results"]] == [card["resultId"]]
     assert run_turn_calls["complete"] == []
+
+
+@pytest.mark.anyio
+async def test_error_is_sent_even_if_cards_cannot_be_sent(
+    run_turn_calls, failures, monkeypatch
+) -> None:
+    """카드를 보내지 못해도 error는 보낸다. 안 보내면 화면이 끝을 받지 못한다."""
+    events = []
+
+    async def publish(key: str, event: str, data: dict[str, Any]) -> None:
+        if event == "card":
+            raise RuntimeError("Valkey 장애")
+        events.append(event)
+
+    monkeypatch.setattr(agent, "publish_event", publish)
+
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천해줘")
+
+    assert len(failures) == 1
+    assert events[-1] == "error"
+    assert "done" not in events
 
 
 @pytest.mark.anyio
