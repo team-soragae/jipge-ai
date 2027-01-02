@@ -34,6 +34,11 @@ EXAMPLES: dict[SlotPath, tuple[Any, str]] = {
     SlotPath.LEASE_SIGUNGUCODE: ("11620", "지금 사는 곳 관악구"),
     SlotPath.LEASE_DEPOSITKRW: (0, "지금 집 보증금 0원"),
     SlotPath.LEASE_MONTHLYRENTKRW: (480_000, "지금 집 월세 48만 원"),
+    SlotPath.LEASE_TENURETYPE: ("MONTHLY_RENT", "지금 집 월세"),
+    SlotPath.PERSON_BIRTHYEAR: (1999, "1999년생"),
+    SlotPath.PERSON_LIVESWITHPARENTS: (False, "부모님과 따로 거주"),
+    SlotPath.HOUSEHOLD_SIZE: (1, "가구원 1명"),
+    SlotPath.PERSON_BIRTHDATE: ("1999-03-05", "생년월일"),  # 날짜는 적지 않는다
     # 소득·자산은 값을 적지 않는다
     SlotPath.INCOME_HOUSEHOLDMONTHLYKRW: (3_000_000, "월 소득"),
     SlotPath.ASSET_OWNSHOME: (True, "주택 보유 여부"),

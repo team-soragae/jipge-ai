@@ -11,6 +11,7 @@ from typing import Any
 from pydantic.alias_generators import to_snake
 
 # 정책 판정이 쓰는 조건 묶음 (docs/tools/policy_judge_eligibility.md 4절)
+EXEMPT_AGE = 30  # 국토부는 만 30세부터 부모 소득·재산을 보지 않는다(policy-rules exempt_age)
 POLICY_GROUPS = ("person", "household", "income", "originHousehold", "asset", "lease", "benefit")
 
 
@@ -31,9 +32,53 @@ def build_policy_input(
         for name in POLICY_GROUPS
         if conditions.get(name)
     }
-    assumptions = _fill_single_insured(tool_input)
+    assumptions = [
+        *_fill_birth_date(tool_input, evaluation_date),
+        *_fill_tenure(tool_input),
+        *_fill_single_insured(tool_input),
+    ]
     tool_input["execution_context"] = {"evaluation_date": evaluation_date}
     return tool_input, assumptions
+
+
+def needs_birthday(birth_year: int | None, evaluation_date: date) -> bool:
+    """올해 만 30세가 되는 해에 태어났는지 본다. 생일이 지났는지에 따라 판정이 달라진다."""
+    return birth_year is not None and evaluation_date.year - birth_year == EXEMPT_AGE
+
+
+def _fill_birth_date(tool_input: dict[str, Any], evaluation_date: date) -> list[dict[str, Any]]:
+    """출생연도만 알면 그해 12월 31일로 채운다. 생일에 따라 판정이 달라지면 비워 두고 묻는다.
+
+    나이 기준은 출생연도만 본다. 월일은 국토부의 만 30세 기준에만 쓴다.
+    """
+    person = tool_input.get("person", {})
+    year = person.pop("birth_year", None)  # Tool 입력에는 출생연도 칸이 없다
+    if year is None or person.get("birth_date") or needs_birthday(year, evaluation_date):
+        return []
+    person["birth_date"] = date(year, 12, 31)
+    return [
+        {
+            "path": "conditions.person.birthDate",
+            "value": f"{year}-12-31",
+            # [확인] 명세에 없는 코드다. 이름을 용현과 맞춘다
+            "reason_code": "ADAPTER_DERIVED_BIRTH_YEAR",
+        }
+    ]
+
+
+def _fill_tenure(tool_input: dict[str, Any]) -> list[dict[str, Any]]:
+    """지금 집에 월세를 내고 있으면 월세다. 반전세도 월세로 본다(명세 4.3절). 다시 묻지 않는다."""
+    lease = tool_input.get("lease", {})
+    if lease.get("tenure_type") or not lease.get("monthly_rent_krw"):
+        return []
+    lease["tenure_type"] = "MONTHLY_RENT"
+    return [
+        {
+            "path": "conditions.lease.tenureType",
+            "value": "MONTHLY_RENT",
+            "reason_code": "ADAPTER_DERIVED_MONTHLY_RENT",
+        }
+    ]
 
 
 def _fill_single_insured(tool_input: dict[str, Any]) -> list[dict[str, Any]]:

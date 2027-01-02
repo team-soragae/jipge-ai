@@ -8,7 +8,12 @@ LLM을 쓰지 않고 코드가 만든다. 저장한 값과 답변의 숫자가 �
 from collections.abc import Mapping
 from typing import Any
 
-from app.agent.conditions import choose_changes, choose_unsure, only_new
+from app.agent.conditions import (
+    choose_changes,
+    choose_unsure,
+    only_new,
+    says_household_size,
+)
 from app.agent.intent import SEOUL_SIGUNGU_CODES, Intent, SlotPath
 
 SIGUNGU_NAMES = {code: name for name, code in SEOUL_SIGUNGU_CODES.items()}
@@ -16,6 +21,7 @@ SIGUNGU_NAMES = {code: name for name, code in SEOUL_SIGUNGU_CODES.items()}
 VALUE_NAMES = SIGUNGU_NAMES | {
     "JEONSE": "전세",
     "MONTHLY": "월세",
+    "MONTHLY_RENT": "월세",
     "COMMUTE": "통근",
     "COST": "비용",
     "SAFETY": "안전",
@@ -31,6 +37,10 @@ VALUE_NAMES = SIGUNGU_NAMES | {
     "OVER_60": "60㎡ 초과",
 }
 
+GUESSED_SIZE_TEXT = (
+    "가구원은 1명으로 봤어요. 따로 살더라도 배우자나 자녀가 있으면 "
+    "'가구원은 2명이야'처럼 알려 주세요."
+)
 START_GUIDE = (
     "이어서 궁금한 것을 물어보세요.\n"
     "지역 추천은 직장 위치와 통근 시간이 필요해요. "
@@ -61,6 +71,12 @@ def describe_value(path: str, value: Any) -> str:
             return _format_names(value)
         case SlotPath.LEASE_DEPOSITKRW | SlotPath.LEASE_MONTHLYRENTKRW:
             return _format_krw(value)
+        case SlotPath.LEASE_TENURETYPE:
+            return _format_names(value)
+        case SlotPath.PERSON_LIVESWITHPARENTS:
+            return "함께 거주" if value else "따로 거주"
+        case SlotPath.HOUSEHOLD_SIZE:
+            return f"{value}명"
         case _:
             return "가정한 값"
 
@@ -99,6 +115,16 @@ def describe_condition(path: str, value: Any) -> str:
             return "월 소득"  # 금액은 적지 않는다
         case SlotPath.ASSET_OWNSHOME:
             return "주택 보유 여부"  # 값은 적지 않는다
+        case SlotPath.LEASE_TENURETYPE:
+            return f"지금 집 {_format_names(value)}"
+        case SlotPath.PERSON_BIRTHYEAR:
+            return f"{value}년생"
+        case SlotPath.PERSON_BIRTHDATE:
+            return "생년월일"  # 날짜는 적지 않는다
+        case SlotPath.PERSON_LIVESWITHPARENTS:
+            return f"부모님과 {'함께' if value else '따로'} 거주"
+        case SlotPath.HOUSEHOLD_SIZE:
+            return f"가구원 {value}명"
         case _:
             raise ValueError(f"이름이 없는 조건: {path}")
 
@@ -123,7 +149,10 @@ def add_condition_text(answer: str, state: dict[str, Any], text: str, intent: In
     saved = only_new(conditions, choose_changes(text, intent))
     unsure = only_new(conditions, choose_unsure(text, intent))
     if saved:
-        return f"조건을 반영했어요: {_describe_all(saved)}\n\n{answer}"
+        told = f"조건을 반영했어요: {_describe_all(saved)}"
+        if saved.get(SlotPath.HOUSEHOLD_SIZE) == 1 and not says_household_size(text):
+            told = f"{told}\n{GUESSED_SIZE_TEXT}"
+        return f"{told}\n\n{answer}"
     if unsure:
         return (
             f"{answer}\n\n가정으로 보고 저장하지 않은 조건이 있어요: {_describe_all(unsure)}\n"

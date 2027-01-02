@@ -7,9 +7,14 @@ from typing import Any
 
 import pytest
 
+from app.agent.intent import TaskName
+from app.agent.pending import make_pending
+from app.agent.policy_questions import ASK_BIRTH_YEAR_TEXT
 from app.agent.result_text import (
     ANSWER_EXAMPLES,
     HOUSING_NAMES,
+    SAY_REQUEST_TEXT,
+    ask_again,
     ask_missing,
     describe_result,
     explain_error,
@@ -40,7 +45,6 @@ def result(status: str, relax: list[Any] | None = None) -> dict[str, Any]:
         (HOUSING, result("NO_RESULT", [SUGGESTION]), "바꿔 볼 조건: 최대 통근 50분이면 3곳"),
         (HOUSING, result("NO_RESULT"), "예산이나 통근 조건을 바꿔"),
         (POLICY, result("OK"), "자격을 확인했어요"),
-        (POLICY, result("NEED_MORE_INFO"), "조건이 더 필요해요"),
     ],
 )
 def test_text_follows_status(tool_name: str, tool_result: dict[str, Any], expected: str) -> None:
@@ -132,3 +136,43 @@ def test_no_notice_text_does_not_point_to_card(notices: list[dict[str, Any]]) ->
     text = describe_result("policy_search_notices", tool_result, {"district_codes": ["11500"]})
     assert "카드" not in text
     assert text.endswith("서울 전체에서 신청할 수 있는 공고를 찾아드릴까요?")
+
+
+# ---------------------------------------------------------------------------
+# 물은 조건의 답을 읽지 못했을 때 다시 묻기. "응"에 같은 제안만 되풀이한 일이 있었다
+# ---------------------------------------------------------------------------
+ASKED_BIRTH = make_pending(
+    TaskName.JUDGE_ELIGIBILITY,
+    ["conditions.person.birthDate", "conditions.person.livesWithParents"],
+)
+
+
+@pytest.mark.parametrize("text", ["30세", "만 29세야", "나는 만 30살이에요.", "서른 살"])
+def test_age_asks_birth_year(text: str) -> None:
+    """나이로는 태어난 해를 정할 수 없어 저장하지 않고 출생연도를 묻는다."""
+    assert ask_again(ASKED_BIRTH, text, {}) == ASK_BIRTH_YEAR_TEXT
+
+
+@pytest.mark.parametrize("text", ["30세까지 가능해?", "확정일자가 뭐야?", "30분", "글쎄"])
+def test_other_words_are_left_to_llm(text: str) -> None:
+    assert ask_again(ASKED_BIRTH, text, {}) is None
+
+
+def test_age_is_ignored_when_birth_was_not_asked() -> None:
+    assert ask_again(None, "30세", {}) is None
+
+
+def test_yes_repeats_asked_conditions() -> None:
+    answer = ask_again(ASKED_BIRTH, "응", {})
+    assert answer is not None
+    assert "출생연도, 부모님과 함께 사는지" in answer and "1999년생이야" in answer
+
+
+def test_yes_repeats_region_conditions() -> None:
+    pending = make_pending(TaskName.RECOMMEND_REGIONS, ["conditions.housing.rentTypes"])
+    answer = ask_again(pending, "응", {})
+    assert answer is not None and "거래 유형" in answer and "월세 상한" not in answer
+
+
+def test_yes_without_question_asks_for_request() -> None:
+    assert ask_again(None, "응", {}) == SAY_REQUEST_TEXT

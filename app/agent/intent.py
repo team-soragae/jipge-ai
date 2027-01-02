@@ -7,7 +7,9 @@ LLM 함수는 밖에서 받는다. 제공사가 바뀌어도 이 파일은 그�
 
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable
+from datetime import date
 from enum import StrEnum
 from typing import Any
 
@@ -55,6 +57,13 @@ class SlotPath(StrEnum):
     LEASE_SIGUNGUCODE = "lease.sigunguCode"
     LEASE_DEPOSITKRW = "lease.depositKrw"
     LEASE_MONTHLYRENTKRW = "lease.monthlyRentKrw"
+    LEASE_TENURETYPE = "lease.tenureType"
+    # 연도만 말했으면 연도만 저장한다. 말하지 않은 생일을 지어내지 않는다
+    # Tool에 넘길 날짜는 tool_inputs.py가 채운다
+    PERSON_BIRTHYEAR = "person.birthYear"
+    PERSON_BIRTHDATE = "person.birthDate"
+    PERSON_LIVESWITHPARENTS = "person.livesWithParents"
+    HOUSEHOLD_SIZE = "household.size"
 
 
 class Unit(StrEnum):
@@ -84,7 +93,9 @@ class SlotItem(BaseModel):
     path: SlotPath
     value: str = Field(
         description="말한 값. 금액과 시간은 숫자만 쓴다. 예: 보증금 1억 2천은 12000(단위 MANWON). "
-        "지역은 구 이름, 거래 유형은 JEONSE나 MONTHLY, 집 보유는 true나 false, "
+        "지역은 구 이름, 거래 유형은 JEONSE나 MONTHLY, "
+        "집 보유와 부모와 함께 사는지는 true나 false, "
+        "지금 집의 전월세는 JEONSE나 MONTHLY_RENT, 출생연도는 1999, 생년월일은 1999-03-05, "
         "중요하게 보는 것은 COMMUTE, COST, SAFETY, CONVENIENCE, PARK 중 하나"
     )
     unit: Unit
@@ -151,6 +162,8 @@ ALLOWED_VALUES = {
     SlotPath.HOUSING_RENTTYPES: {"JEONSE", "MONTHLY"},
     SlotPath.PREFERENCES: {"COMMUTE", "COST", "SAFETY", "CONVENIENCE", "PARK"},
 }
+BOOL_PATHS = {SlotPath.ASSET_OWNSHOME, SlotPath.PERSON_LIVESWITHPARENTS}
+TENURE_TYPES = {"JEONSE": "JEONSE", "MONTHLY": "MONTHLY_RENT", "MONTHLY_RENT": "MONTHLY_RENT"}
 SIGUNGU_PATHS = {SlotPath.REGION_SIGUNGUCODES, SlotPath.LEASE_SIGUNGUCODE}
 LIST_PATHS = {SlotPath.HOUSING_RENTTYPES, SlotPath.REGION_SIGUNGUCODES, SlotPath.PREFERENCES}
 NUMBER_PATHS = {
@@ -180,6 +193,30 @@ def _to_number(text: str, unit: Unit, period: Period) -> int | None:
     return round(number)
 
 
+def _to_birth_year(text: str) -> int | None:
+    """출생연도. "99년생"처럼 두 자리면 30보다 작을 때만 2000년대로 본다."""
+    found = re.fullmatch(r"(\d{4}|\d{2})(?:년생?)?", text)
+    if found is None:
+        return None
+    year = int(found[1])
+    if year < 100:
+        year += 2000 if year < 30 else 1900
+    return year if 1900 <= year <= 2100 else None
+
+
+def _to_birth_date(text: str) -> str | None:
+    """생년월일. state에는 1999-03-05 모양의 글자로 넣는다."""
+    try:
+        return date.fromisoformat(text).isoformat()
+    except ValueError:
+        return None
+
+
+def _to_count(text: str) -> int | None:
+    found = re.fullmatch(r"(\d{1,2})명?", text)
+    return int(found[1]) if found and int(found[1]) > 0 else None
+
+
 def convert_slot(slot: SlotItem) -> Any | None:
     """말한 값을 state에 넣을 값으로 바꾼다. 바꿀 수 없으면 None."""
     text = slot.value.strip()
@@ -187,7 +224,15 @@ def convert_slot(slot: SlotItem) -> Any | None:
         return _to_number(text, slot.unit, slot.period)
     if slot.path in SIGUNGU_PATHS:
         return SEOUL_SIGUNGU_CODES.get(text if text.endswith("구") else f"{text}구")
-    if slot.path == SlotPath.ASSET_OWNSHOME:
+    if slot.path == SlotPath.PERSON_BIRTHYEAR:
+        return _to_birth_year(text)
+    if slot.path == SlotPath.PERSON_BIRTHDATE:
+        return _to_birth_date(text)
+    if slot.path == SlotPath.HOUSEHOLD_SIZE:
+        return _to_count(text)
+    if slot.path == SlotPath.LEASE_TENURETYPE:
+        return TENURE_TYPES.get(text)
+    if slot.path in BOOL_PATHS:
         return {"true": True, "false": False}.get(text.lower())
     if slot.path in ALLOWED_VALUES:
         return text if text in ALLOWED_VALUES[slot.path] else None
@@ -221,6 +266,8 @@ def collect_slots(slots: list[SlotItem], scope: Scope) -> dict[SlotPath, Any]:
             collected[path] = values[0]
         else:
             logger.info("값이 서로 다른 조건을 뺀다: %s", path)
+    if SlotPath.PERSON_BIRTHDATE in collected:
+        collected.pop(SlotPath.PERSON_BIRTHYEAR, None)  # 생년월일에 연도가 들어 있다
     return collected
 
 

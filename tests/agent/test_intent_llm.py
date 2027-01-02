@@ -33,8 +33,8 @@ def test_prompt_is_the_evaluated_one() -> None:
     """평가한 프롬프트와 글자까지 같은지 본다. 고쳤다면 다시 평가하고 버전과 값을 함께 바꾼다."""
     digest = hashlib.sha256(INTENT_PROMPT.encode()).hexdigest()
     assert (INTENT_PROMPT_VERSION, digest) == (
-        "v6",
-        "33deee02e1e6020794ee21e577b30fec2f140a9d1cd8587a79d997c91f926535",
+        "v7",
+        "e6bcb099d74db3957de1b147e2e4c114b4b50b4e0863cc12424bf6b6b6aa2b00",
     )
 
 

@@ -6,7 +6,14 @@
 import pytest
 
 from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
-from app.agent.pending import make_offer, make_pending, resume_task, says_no, says_yes
+from app.agent.pending import (
+    make_offer,
+    make_pending,
+    read_as_current_home,
+    resume_task,
+    says_no,
+    says_yes,
+)
 
 REGION, POLICY = TaskName.RECOMMEND_REGIONS, TaskName.JUDGE_ELIGIBILITY
 COMMUTE, DEPOSIT = "conditions.commute.maxMinutes", "conditions.budget.depositMaxKrw"
@@ -86,3 +93,51 @@ def test_yes_does_not_answer_missing_condition() -> None:
     """조건을 물었는데 "응"이라고만 하면 작업을 이어 가지 않는다."""
     intent = Intent(task=None, slots=[])
     assert resume_task(intent, make_pending(REGION, [COMMUTE]), "응").task is None
+
+
+# ---------------------------------------------------------------------------
+# 지금 집을 물었는데 찾는 집으로 읽힌 답
+# ---------------------------------------------------------------------------
+HOME_DEPOSIT = "conditions.lease.depositKrw"
+
+
+def money(path: SlotPath, value: str) -> SlotItem:
+    return SlotItem(
+        scope=Scope.CONDITIONS, path=path, value=value, unit=Unit.MANWON, period=Period.NONE
+    )
+
+
+SEARCHED = Intent(
+    task=REGION,
+    slots=[
+        money(SlotPath.BUDGET_DEPOSITMAXKRW, "1000"),
+        money(SlotPath.BUDGET_MONTHLYRENTMAXKRW, "50"),
+    ],
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["1000에 50", "1000/50", "1,000만원에 50만원이야", "보증금 1000 월세 50", "관악구 1000에 50"],
+)
+def test_short_answer_is_current_home(text: str) -> None:
+    read = read_as_current_home(SEARCHED, make_pending(POLICY, [HOME_DEPOSIT]), text)
+    assert read.task == POLICY
+    assert [slot.path for slot in read.slots] == ["lease.depositKrw", "lease.monthlyRentKrw"]
+
+
+@pytest.mark.parametrize(
+    "text", ["1000에 50으로 동네 추천해줘", "월세 50 이하로 찾아줘", "1000에 50인 집 구하고 싶어"]
+)
+def test_search_request_is_not_current_home(text: str) -> None:
+    pending = make_pending(POLICY, [HOME_DEPOSIT])
+    assert read_as_current_home(SEARCHED, pending, text) == SEARCHED
+
+
+@pytest.mark.parametrize(
+    "pending",
+    [None, make_pending(REGION, [DEPOSIT]), make_pending(POLICY, ["conditions.asset.ownsHome"])],
+    ids=["질문-없음", "지역추천-질문", "지금-집을-묻지-않음"],
+)
+def test_keeps_search_when_home_was_not_asked(pending: dict | None) -> None:
+    assert read_as_current_home(SEARCHED, pending, "1000에 50") == SEARCHED

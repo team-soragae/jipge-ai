@@ -383,7 +383,15 @@ async def test_run_turn_saves_real_condition(run_turn_calls, monkeypatch) -> Non
                 "income": {"householdMonthlyKrw": 3_000_000},
             },
             "shownResults": [{"resultId": "res_1"}],
-            "pendingQuestion": None,
+            "pendingQuestion": {
+                "task": "JUDGE_ELIGIBILITY",
+                "paths": [
+                    "conditions.person.birthDate",
+                    "conditions.person.livesWithParents",
+                    "conditions.household.size",
+                    "conditions.person.birthYear",
+                ],
+            },
         }
     ]
     # 답변에 무엇이 바뀌었는지 적는다. 소득 금액은 적지 않는다
@@ -407,12 +415,14 @@ async def test_run_turn_saves_real_condition(run_turn_calls, monkeypatch) -> Non
 async def test_run_turn_keeps_state_for_hypothetical(
     run_turn_calls, monkeypatch, text: str, task: TaskName
 ) -> None:
-    """가정이면 LLM이 실제 조건으로 뽑아도 state가 그대로다(C3)."""
+    """가정이면 LLM이 실제 조건으로 뽑아도 조건을 저장하지 않는다(C3)."""
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_with_income(task))
 
     await run_message({**TURN, "state": SAVED_STATE}, text)
 
-    assert run_turn_calls["state"] == [SAVED_STATE]
+    [state] = run_turn_calls["state"]
+    # 자격을 다시 판정했으면 다음에 물을 조건만 달라진다
+    assert {**state, "pendingQuestion": None} == SAVED_STATE
 
 
 @pytest.mark.anyio
@@ -425,9 +435,8 @@ async def test_run_turn_saves_first_condition(run_turn_calls, monkeypatch, state
 
     await run_message({**TURN, "state": state}, "월급 300인데 지원돼?")
 
-    assert run_turn_calls["state"] == [
-        {"conditions": {"income": {"householdMonthlyKrw": 3_000_000}}}
-    ]
+    [saved] = run_turn_calls["state"]
+    assert saved["conditions"] == {"income": {"householdMonthlyKrw": 3_000_000}}
 
 
 # ---------------------------------------------------------------------------
@@ -619,6 +628,73 @@ async def test_answering_missing_conditions_resumes_recommendation(run_turn_call
     assert state["pendingQuestion"] is None
 
 
+BORN = say(SlotPath.PERSON_BIRTHYEAR, "1999")
+APART = say(SlotPath.PERSON_LIVESWITHPARENTS, "false")
+ALONE = say(SlotPath.HOUSEHOLD_SIZE, "1")
+
+
+@pytest.mark.anyio
+async def test_answering_policy_questions_judges_again(run_turn_calls, chat) -> None:
+    """자격을 물음 → "1999년생이고 혼자 살아" → 다시 판정하고, 답한 조건은 빼고 묻는다."""
+    state = await chat({}, TaskName.JUDGE_ELIGIBILITY)
+    assert "conditions.person.birthYear" in state["pendingQuestion"]["paths"]
+    assert "출생연도" in run_turn_calls["answer"][-1]
+
+    state = await chat(state, None, BORN, APART, ALONE)
+
+    cards = [data["type"] for event, data in run_turn_calls["events"] if event == "card"]
+    assert cards == [POLICY_CARD, POLICY_CARD]
+    # 말하지 않은 생일은 저장하지 않는다
+    assert state["conditions"] == {
+        "person": {"birthYear": 1999, "livesWithParents": False},
+        "household": {"size": 1},
+    }
+    assert state["pendingQuestion"]["paths"][0] == "conditions.asset.ownsHome"
+    answer = run_turn_calls["answer"][-1]
+    assert answer.startswith("조건을 반영했어요: 1999년생, 부모님과 따로 거주, 가구원 1명\n")
+    assert "가구원은 1명으로 봤어요" in answer
+
+
+@pytest.mark.anyio
+async def test_alone_is_not_one_person_household_when_married(run_turn_calls, chat) -> None:
+    """배우자가 있으면 혼자 살아도 가구원을 1명으로 저장하지 않고 묻는다."""
+    saved = {"conditions": {"person": {"maritalStatus": "MARRIED"}}}
+    state = await chat(saved, TaskName.JUDGE_ELIGIBILITY, APART, ALONE)
+
+    assert "household" not in state["conditions"]
+    assert "conditions.household.size" in state["pendingQuestion"]["paths"]
+    assert "1명으로 봤어요" not in run_turn_calls["answer"][-1]
+
+
+@pytest.mark.anyio
+async def test_policy_question_stops_when_ineligible(run_turn_calls, chat) -> None:
+    """두 정책 모두 맞지 않으면 더 묻지 않는다."""
+    state = await chat({}, TaskName.JUDGE_ELIGIBILITY)
+
+    state = await chat(state, None, say(SlotPath.PERSON_LIVESWITHPARENTS, "true"))
+
+    assert state["pendingQuestion"] is None
+    assert "알려 주세요" not in run_turn_calls["answer"][-1]
+
+
+@pytest.mark.anyio
+async def test_short_home_answer_does_not_start_recommendation(run_turn_calls, monkeypatch) -> None:
+    """ "1000에 50"을 지역추천으로 뽑아도 자격 확인을 잇고, 예산으로 저장하지 않는다."""
+
+    async def llm(text: str) -> Intent:
+        return Intent(task=TaskName.RECOMMEND_REGIONS, slots=[DEPOSIT, RENT])
+
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+    pending = {"task": "JUDGE_ELIGIBILITY", "paths": ["conditions.lease.depositKrw"]}
+    await run_message({**TURN, "state": {"pendingQuestion": pending}}, "1000에 50")
+
+    [state] = run_turn_calls["state"]
+    assert state["conditions"] == {"lease": {"depositKrw": 10_000_000, "monthlyRentKrw": 500_000}}
+    assert state["pendingQuestion"]["task"] == "JUDGE_ELIGIBILITY"
+    cards = [data["type"] for event, data in run_turn_calls["events"] if event == "card"]
+    assert cards == [POLICY_CARD]
+
+
 @pytest.mark.anyio
 async def test_unrelated_message_keeps_pending_question(run_turn_calls, chat) -> None:
     """작업도 답도 아닌 말이면 질문을 남겨 둔다. 그다음에 답해도 이어진다."""
@@ -631,10 +707,12 @@ async def test_unrelated_message_keeps_pending_question(run_turn_calls, chat) ->
 @pytest.mark.anyio
 @pytest.mark.parametrize("task", [TaskName.JUDGE_ELIGIBILITY, TaskName.ASK_RISK_REPORT])
 async def test_other_task_clears_pending_question(chat, task: TaskName) -> None:
-    """다른 작업을 말하면 비운다. 답할 수 없는 작업이어도 같다."""
+    """다른 작업을 말하면 앞 질문을 버린다. 답할 수 없는 작업이어도 같다."""
     asked = await chat({}, TaskName.RECOMMEND_REGIONS, WORK)
 
-    assert (await chat(asked, task))["pendingQuestion"] is None
+    pending = (await chat(asked, task))["pendingQuestion"]
+    # 자격 확인은 자기 질문을 새로 남긴다
+    assert (pending or {}).get("task") == (task if task == TaskName.JUDGE_ELIGIBILITY else None)
 
 
 @pytest.mark.anyio
@@ -1223,7 +1301,11 @@ async def test_what_if_sends_own_card_and_keeps_state(run_turn_calls, monkeypatc
     assert result["isWhatIf"] is True
     assert result["tool"] == "judge_eligibility"
     assert result["resultId"] == card["resultId"]
-    assert result["input"]["lease"] == {"monthly_rent_krw": 500_000}
+    # 월세를 내고 있으니 거래 유형도 월세로 채운다
+    assert result["input"]["lease"] == {
+        "monthly_rent_krw": 500_000,
+        "tenure_type": "MONTHLY_RENT",
+    }
     assert run_turn_calls["state"] == [SAVED_STATE]
     assert "저장된 조건은 바꾸지 않았어요." in run_turn_calls["answer"][0]
 
@@ -1596,7 +1678,7 @@ async def test_unlinked_request_is_told(run_turn_calls, monkeypatch) -> None:
 
 # 맡을 작업이 없는 말은 LLM이 맥락에 맞게 답한다 (Refs #31)
 def general_llm(calls: list[str], error: Exception | None = None) -> GeneralLLM:
-    async def llm(question: str) -> GeneralAnswer:
+    async def llm(question: str, recent_messages: list[dict[str, Any]] | None) -> GeneralAnswer:
         calls.append(question)
         if error:
             raise error
@@ -1629,6 +1711,24 @@ async def test_no_task_is_answered_by_general_llm(
     assert run_turn_calls["state"] == [READY_STATE]
     assert run_turn_calls["fail"] == []
     assert len(questions) == 1 and "300" not in questions[0]
+
+
+@pytest.mark.anyio
+async def test_general_llm_gets_recent_messages(run_turn_calls, monkeypatch) -> None:
+    """앞에 이어서 한 말을 알아듣게 Spring이 준 최근 대화를 함께 넘긴다."""
+    messages = [{"role": "USER", "content": "확정일자가 뭐야?", "components": []}]
+    got: list[Any] = []
+
+    async def llm(question: str, recent_messages: list[dict[str, Any]] | None) -> GeneralAnswer:
+        got.append(recent_messages)
+        return GeneralAnswer(kind=GeneralKind.UNCLEAR, answer="무엇을 도와드릴까요?")
+
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(None))
+    monkeypatch.setattr(agent, "get_general_llm", lambda: llm)
+
+    await run_message({**TURN, "recentMessages": messages}, "그건 어디서 받아?")
+
+    assert got == [messages]
 
 
 @pytest.mark.anyio
@@ -1769,3 +1869,22 @@ async def test_recommended_district_without_notices_shows_no_notice_card(
 
     assert card_types(run_turn_calls) == [REGION_CARD]
     assert "찾아드릴까요?" in run_turn_calls["answer"][0]
+
+
+@pytest.mark.anyio
+async def test_yes_after_unread_answer_does_not_loop(run_turn_calls, monkeypatch) -> None:
+    """자격 확인에서 나이로 답한 뒤 "응"이라고 해도 LLM에 맡기지 않고 물은 조건을 다시 알려 준다."""
+    questions: list[str] = []
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(None))
+    monkeypatch.setattr(agent, "get_general_llm", lambda: general_llm(questions))
+    asked = agent.make_pending(TaskName.JUDGE_ELIGIBILITY, ["conditions.person.birthDate"])
+    state: dict[str, Any] = {"conditions": {}, "pendingQuestion": asked}
+
+    for text in ("30세", "응"):
+        await run_message({**TURN, "state": state}, text)
+        state = run_turn_calls["state"][-1]
+
+    assert "태어난 연도" in run_turn_calls["answer"][0]
+    assert "출생연도" in run_turn_calls["answer"][1]
+    assert questions == []
+    assert state["pendingQuestion"] == asked  # 이어서 "1998년생이야"라고 답할 수 있다

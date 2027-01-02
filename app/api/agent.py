@@ -38,6 +38,7 @@ from app.agent.conditions import (
     apply_start_conditions,
     conditions_for_tool,
     drop_conditions,
+    drop_guessed_size,
     update_state,
 )
 from app.agent.follow_up import (
@@ -70,9 +71,11 @@ from app.agent.pending import (
     is_offer,
     make_offer,
     make_pending,
+    read_as_current_home,
     resume_task,
     says_no,
 )
+from app.agent.policy_questions import choose_questions
 from app.agent.report_llm import get_report_llm
 from app.agent.report_text import (
     NO_REPORT_TEXT,
@@ -83,6 +86,7 @@ from app.agent.report_text import (
     hide_private,
 )
 from app.agent.result_text import (
+    ask_again,
     ask_missing,
     describe_result,
     explain_error,
@@ -250,6 +254,7 @@ async def _answer_message(
         # 조건을 저장하기 전에 정한다. 작업이 없으면 조건도 저장하지 않는다
         intent = trace.final_intent = continue_region(intent)
     pending = saved_state.get("pendingQuestion")
+    intent = read_as_current_home(intent, pending, text)
     intent = order_tasks(treat_as_what_if(resume_task(intent, pending, text)))
     intent = trace.final_intent = fill_notice_districts(text, intent)
     if is_offer(pending):
@@ -258,6 +263,7 @@ async def _answer_message(
         pending = None  # 제안은 바로 다음 답만 받는다. 한참 뒤의 "응"에 실행하지 않는다
     elif pending and intent.task not in (None, pending["task"]):
         pending = None  # 다른 작업을 말했다. 앞 질문의 답을 더 기다리지 않는다
+    intent = trace.final_intent = drop_guessed_size(intent, saved_state, text)
     # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
     state = update_state(saved_state, text, intent)
     supposed = find_supposed(intent) if intent.task == TaskName.SIMULATE_ELIGIBILITY else {}
@@ -277,7 +283,7 @@ async def _answer_message(
     elif intent.task == TaskName.ASK_RISK_REPORT:
         answer = await _answer_risk_report(turn, text, trace)
     elif handler is None:
-        answer = await _answer_general(text, trace)
+        answer = ask_again(pending, text, state) or await _answer_general(turn, text, trace)
     else:
         tool_name, _ = handler
         run = None
@@ -299,10 +305,15 @@ async def _answer_message(
             if supposed:
                 answer = describe_what_if(run.result)
             else:
-                answer = describe_result(tool_name, run.result, run.saved_input)
+                birth_year = (conditions.get("person") or {}).get("birthYear")
+                answer = describe_result(tool_name, run.result, run.saved_input, birth_year)
             if component and repeats_notice_card(turn.get("recentMessages"), component):
                 answer = SAME_NOTICES_TEXT
             pending = None
+            if intent.task == TaskName.JUDGE_ELIGIBILITY:
+                # 카드는 보냈지만 더 물은 조건이 있다. 그 조건만 답해도 다시 판정한다
+                asked = choose_questions(run.result)
+                pending = make_pending(intent.task, asked) if asked else None
             if intent.task == TaskName.FIND_NOTICES:
                 offered = offer_after_notices(run.result, run.saved_input["district_codes"])
                 pending = make_offer(offered) if offered else None
@@ -415,7 +426,7 @@ async def _start_risk_analysis(turn: dict[str, Any], components: list[dict[str, 
     return RISK_INPUT_TEXT
 
 
-async def _answer_general(text: str, trace: TurnTrace) -> str:
+async def _answer_general(turn: dict[str, Any], text: str, trace: TurnTrace) -> str:
     """맡을 작업이 없는 말에 답한다. 일반 주거 질문은 설명하고, 나머지는 맥락에 맞게 안내한다.
 
     LLM을 쓸 수 없으면 고정 안내 문장을 쓴다(REQ-018).
@@ -426,7 +437,7 @@ async def _answer_general(text: str, trace: TurnTrace) -> str:
     if llm is None or not question or trace.llm_log.fallback_reason:
         return UNSUPPORTED_TEXT
     try:
-        return compose_general(await llm(question))
+        return compose_general(await llm(question, turn.get("recentMessages")))
     # 하루 상한, 시간 초과, 검사 실패 모두 고정 안내로 대신할 수 있어 넓게 잡는다
     except Exception as error:
         logger.warning("일반 답변 LLM 실패, 고정 안내 사용: %s", type(error).__name__)
