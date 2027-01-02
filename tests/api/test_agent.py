@@ -14,6 +14,8 @@ from app.agent import tool_runner
 from app.agent.follow_up import SAME_NOTICES_TEXT
 from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.agent.llm_limit import LLMCallLimitError
+from app.agent.notice_llm import NoticeAnswer
+from app.agent.notice_text import NO_PASSAGE_TEXT, NO_SUMMARY_TEXT
 from app.agent.report_llm import LawNote, ReportAnswer
 from app.agent.report_text import NO_LAW_TEXT, NO_REPORT_TEXT
 from app.agent.what_if import ASK_SUPPOSED_TEXT
@@ -128,6 +130,7 @@ def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     # .env에 키가 있어도 테스트에서 실제 Gemini를 부르지 않는다
     monkeypatch.setattr(agent, "get_intent_llm", lambda: None)
     monkeypatch.setattr(agent, "get_report_llm", lambda: None)
+    monkeypatch.setattr(agent, "get_notice_llm", lambda: None)
     return calls
 
 
@@ -1043,30 +1046,54 @@ async def test_same_notices_are_not_called_new(run_turn_calls, monkeypatch) -> N
     assert second == SAME_NOTICES_TEXT
 
 
-@pytest.mark.anyio
-async def test_notice_text_question_answers_without_card_or_result(
-    run_turn_calls, monkeypatch
-) -> None:
-    """찾은 문단을 답변으로 보낸다. 카드와 저장 결과는 없고 조건도 그대로다(공통 계약 7.4절)."""
-    questions = []
-    title = "행복주택 모집공고"
+NOTICE_TITLE = "행복주택 모집공고"
+NOTICE_PASSAGES = [
+    {
+        "notice_id": "n_1",
+        "notice_title": NOTICE_TITLE,
+        "source_title": NOTICE_TITLE,
+        "page": page,
+        "clause": None,
+        "content": "만 19세 이상 39세 이하",
+        "url": f"https://example.com/{page}",
+    }
+    for page in (3, 4)
+]
+
+
+@pytest.fixture
+def notice_text(monkeypatch) -> dict[str, Any]:
+    """공고 검색과 답변 LLM을 가짜로 바꾼다. 값을 바꾸면 다른 답이나 실패를 흉내 낼 수 있다."""
+    fake: dict[str, Any] = {
+        "passages": NOTICE_PASSAGES,
+        "answer": NoticeAnswer(passages=[2, 2], ranks=[], answer="LLM 요약이에요."),
+        "searches": [],
+        "questions": [],
+    }
 
     async def fake_search(question: str, top_k: int, evaluation_date: Any) -> tool_runner.ToolRun:
-        questions.append((question, top_k))
-        passage = {
-            "notice_title": title,
-            "source_title": title,
-            "page": 3,
-            "clause": None,
-            "content": "만 19세 이상 39세 이하",
-            "url": "https://example.com/1",
-        }
-        result = {"status": "OK", "data": {"passages": [passage]}, "missing_fields": []}
+        fake["searches"].append((question, top_k))
+        result = {"status": "OK", "data": {"passages": fake["passages"]}, "missing_fields": []}
         return tool_runner.ToolRun(result, {"operation": "SEARCH_PASSAGES"}, called=True)
 
+    async def llm(question: str, passages: list[dict[str, Any]]) -> NoticeAnswer:
+        fake["questions"].append(question)
+        if isinstance(fake["answer"], Exception):
+            raise fake["answer"]
+        return fake["answer"]
+
     monkeypatch.setattr(agent, "search_notice_text", fake_search)
+    monkeypatch.setattr(agent, "get_notice_llm", lambda: llm)
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(TaskName.SEARCH_NOTICE_TEXT))
-    summary = f"공고 1건: {title}(서울 전체, 접수 예정)"
+    return fake
+
+
+@pytest.mark.anyio
+async def test_notice_text_question_answers_without_card_or_result(
+    run_turn_calls, notice_text
+) -> None:
+    """요약과 쓴 문단의 링크를 보낸다. 카드와 저장 결과는 없고 조건도 그대로다(공통 계약 7.4절)."""
+    summary = f"공고 1건: {NOTICE_TITLE}(서울 전체, 접수 예정)"
     messages = [
         {"role": "ASSISTANT", "components": [{"type": "NoticeListCard", "fallbackText": summary}]}
     ]
@@ -1074,11 +1101,48 @@ async def test_notice_text_question_answers_without_card_or_result(
 
     await run_message(turn, "이 공고 신청 자격 알려 줘")
 
-    assert questions == [(f"{title} 이 공고 신청 자격 알려 줘", 10)]
-    assert "만 19세 이상 39세 이하" in run_turn_calls["answer"][0]
+    question = f"{NOTICE_TITLE} 이 공고 신청 자격 알려 줘"
+    assert notice_text["searches"] == [(question, 10)]
+    assert notice_text["questions"] == [question]
+    [answer] = run_turn_calls["answer"]
+    assert answer.startswith("LLM 요약이에요.")
+    assert answer.count("https://example.com/4") == 1
+    assert "https://example.com/3" not in answer
     assert run_turn_calls["results"] == [[]]
     assert run_turn_calls["state"] == [SAVED_STATE]
     assert [event for event, _ in run_turn_calls["events"] if event == "card"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error", [ValueError("UNKNOWN_MONEY"), TimeoutError(), LLMCallLimitError(), None]
+)
+async def test_notice_answer_points_to_source_without_summary(
+    run_turn_calls, notice_text, monkeypatch, error
+) -> None:
+    """요약을 쓸 수 없거나 LLM이 꺼져 있으면(None) 원문 위치를 안내하고 정상으로 끝낸다."""
+    if error:
+        notice_text["answer"] = error
+    else:
+        monkeypatch.setattr(agent, "get_notice_llm", lambda: None)
+    await run_message(TURN, "행복주택 공고 신청 자격 알려 줘")
+    [answer] = run_turn_calls["answer"]
+    assert answer.startswith(NO_SUMMARY_TEXT)
+    assert f"{NOTICE_TITLE}, 3쪽" in answer
+    assert "만 19세" not in answer
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("found", [True, False])
+async def test_notice_answer_says_nothing_was_found(run_turn_calls, notice_text, found) -> None:
+    """찾은 문단이 없거나, 찾았어도 그 안에 답이 없으면 찾지 못했다고 말한다."""
+    notice_text["answer"] = NoticeAnswer(passages=[], ranks=[], answer="")
+    if not found:
+        notice_text["passages"] = []
+    await run_message(TURN, "행복주택 공고에 주차비 나와 있어?")
+    assert run_turn_calls["answer"] == [NO_PASSAGE_TEXT]
+    assert len(notice_text["questions"]) == int(found)
 
 
 @pytest.mark.anyio

@@ -42,11 +42,15 @@ from app.agent.follow_up import (
 from app.agent.intent import Intent, TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm, require_intent_key_in_prod
 from app.agent.llm_limit import LLMCallBlockedError
+from app.agent.notice_llm import add_rank, get_notice_llm
 from app.agent.notice_text import (
+    NO_PASSAGE_TEXT,
+    SEARCH_TOP_K,
     ask_which_notice,
-    count_to_search,
-    describe_passages,
+    choose_passages,
+    compose_notice_answer,
     make_question,
+    point_to_source,
     points_to_notice,
     shown_titles,
 )
@@ -363,7 +367,10 @@ async def _find_laws(question: str, trace: TurnTrace) -> list[dict[str, Any]]:
 async def _answer_notice_text(
     turn: dict[str, Any], text: str, intent: Intent, trace: TurnTrace
 ) -> str:
-    """공고 내용 질문에 답한다. 답변에만 쓰므로 카드도 저장할 결과도 없다(공통 계약 7.4절)."""
+    """공고 내용 질문에 답한다. 답변에만 쓰므로 카드도 저장할 결과도 없다(공통 계약 7.4절).
+
+    찾은 문단을 LLM이 짧게 요약한다. 요약을 쓸 수 없으면 원문의 위치를 안내한다.
+    """
     title = None
     if points_to_notice(text):
         titles = shown_titles(last_card(turn.get("recentMessages")))
@@ -372,9 +379,22 @@ async def _answer_notice_text(
         title = titles[0]
     trace.start_tool("policy_search_notices")
     question = make_question(text, intent, title)
-    run = await search_notice_text(question, count_to_search(title), today_kst())
+    run = await search_notice_text(question, SEARCH_TOP_K, today_kst())
     trace.finish_tool(run, None)
-    return describe_passages(run.result, title)
+    passages = choose_passages(run.result, title)
+    if not passages:
+        return NO_PASSAGE_TEXT
+    llm = get_notice_llm()
+    if llm is None:
+        return point_to_source(passages)
+    try:
+        result = await llm(question, passages)
+    # 하루 상한, 시간 초과, 검사 실패 모두 원문 안내로 대신할 수 있어 넓게 잡는다
+    except Exception as error:
+        logger.warning("공고 답변 LLM 실패, 원문 안내 사용: %s", type(error).__name__)
+        return point_to_source(passages)
+    used = [passages[number - 1] for number in dict.fromkeys(result.passages)]
+    return compose_notice_answer(add_rank(result), used) if used else NO_PASSAGE_TEXT
 
 
 async def _report_failure(

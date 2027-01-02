@@ -14,11 +14,13 @@ from app.agent.cards import build_notice_card
 from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.agent.notice_text import (
     GUIDE_NOTE,
-    NO_PASSAGE_TEXT,
+    NO_SUMMARY_TEXT,
     ask_which_notice,
-    count_to_search,
-    describe_passages,
+    choose_passages,
+    compose_notice_answer,
     make_question,
+    name_document,
+    point_to_source,
     points_to_notice,
     shown_titles,
 )
@@ -41,6 +43,9 @@ def passage(title: str = "행복주택 공고", **changes: Any) -> dict[str, Any
         "url": "https://example.com/1",
         "score": 0.7123,
     } | changes
+
+
+GUIDE = passage("행복주택 안내", source_title="[포털 안내] 행복주택", page=None, clause=None)
 
 
 def found(*passages: dict[str, Any]) -> dict[str, Any]:
@@ -117,38 +122,70 @@ def test_question_hides_own_income_but_keeps_other_numbers() -> None:
     assert len(make_question("가" * 900, without, None)) == 500
 
 
-def test_passage_is_shown_with_source_and_without_score() -> None:
-    answer = describe_passages(found(passage()), None)
-    assert "■ 행복주택 공고문, 3쪽, 2. 신청 자격\n만 19세 이상 39세 이하" in answer
-    assert "원문: https://example.com/1" in answer
-    assert "0.7123" not in answer
-    assert GUIDE_NOTE not in answer
-
-
 def test_only_passages_of_the_asked_notice_are_used() -> None:
     result = found(passage("미리내집 공고"), passage("행복주택 공고"))
-    answer = describe_passages(result, "행복주택 공고")
-    assert "미리내집" not in answer
-    assert describe_passages(result, "장기전세 공고") == NO_PASSAGE_TEXT
-    assert describe_passages(found(), None) == NO_PASSAGE_TEXT
+    chosen = choose_passages(result, "행복주택 공고")
+    assert [p["notice_title"] for p in chosen] == ["행복주택 공고"]
+    assert choose_passages(result, "장기전세 공고") == []
 
 
 def test_notice_comes_before_guide_page() -> None:
-    guide = passage("행복주택 안내", source_title="[포털 안내] 행복주택", page=None, clause=None)
-    answer = describe_passages(found(guide, passage()), None)
-    assert answer.index("■ 행복주택 공고문") < answer.index("■ [포털 안내] 행복주택\n")
-    assert answer.endswith(GUIDE_NOTE)
+    chosen = choose_passages(found(GUIDE, passage()), None)
+    assert [p["source_title"] for p in chosen] == ["행복주택 공고문", "[포털 안내] 행복주택"]
 
 
-def test_long_passage_is_shown_whole() -> None:
-    assert "가" * 800 in describe_passages(found(passage(content="가" * 800)), None)
+def choose(*passages: dict[str, Any]) -> list[str]:
+    return [p["chunk_id"] for p in choose_passages(found(*passages), None)]
 
 
-def test_shows_two_passages_and_asks_more_only_for_one_notice() -> None:
-    answer = describe_passages(found(passage(), passage(), passage()), None)
-    assert answer.count("■") == 2
-    assert count_to_search(None) == 2
-    assert count_to_search("행복주택 공고") == 10
+def test_same_page_passage_follows_the_picked_one() -> None:
+    """순위마다 나뉜 문단 중 일부만 앞에 나와도 같은 쪽의 나머지를 함께 쓴다."""
+    other = {"notice_id": "n_2", "source_title": "다른 공고문"}
+    assert choose(
+        passage(chunk_id="2순위"),
+        passage(chunk_id="다른 공고", **other),
+        passage(chunk_id="다른 쪽", page=9),
+        passage(chunk_id="다른 문서", source_title="행복주택 부록"),
+        passage(chunk_id="3순위"),
+    ) == ["2순위", "3순위", "다른 공고"]
+
+
+def test_same_page_passages_are_limited() -> None:
+    assert len(choose(*[passage()] * 10)) == 5
+
+
+def test_guide_has_no_page_to_share() -> None:
+    assert len(choose(GUIDE, GUIDE, GUIDE)) == 2
+
+
+def test_answer_has_each_link_once() -> None:
+    other = passage(url="https://example.com/2")
+    answer = compose_notice_answer(" 요약이에요. ", [passage(), passage(page=5), other])
+    assert answer == ("요약이에요.\n\n원문: https://example.com/1\n원문: https://example.com/2")
+
+
+def test_list_written_in_one_line_is_split() -> None:
+    answer = compose_notice_answer("기준이에요. - 1순위: 소득 50% - 가산 - 2순위", [passage()])
+    assert answer.startswith("기준이에요.\n- 1순위: 소득 50% - 가산 - 2순위\n\n")
+
+
+def test_document_name_tells_guide_page() -> None:
+    assert name_document(GUIDE) == "행복주택 안내 페이지"
+    assert name_document(passage()) == "행복주택 공고문"
+
+
+def test_guide_note_is_added_only_for_guide_page() -> None:
+    assert GUIDE_NOTE in compose_notice_answer("요약", [GUIDE])
+    assert GUIDE_NOTE in point_to_source([GUIDE])
+    assert GUIDE_NOTE not in compose_notice_answer("요약", [passage()])
+
+
+def test_source_guide_shows_pages_but_not_passage_text() -> None:
+    answer = point_to_source([passage(page=25), passage(page=22), passage(page=25)])
+    assert answer == (
+        f"{NO_SUMMARY_TEXT}\n\n원문: 행복주택 공고문, 25쪽, 22쪽\nhttps://example.com/1"
+    )
+    assert "None" not in point_to_source([GUIDE])
 
 
 class FakeSearchTool:
