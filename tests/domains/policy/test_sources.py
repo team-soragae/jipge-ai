@@ -13,6 +13,7 @@ from app.domains.policy.batch.sources import (
     SourceKind,
     find_file,
     load_sources,
+    overlapping_spaces,
     read_hwpx,
     read_source,
 )
@@ -163,3 +164,21 @@ def test_generic_notice_headings(line: str, is_heading: bool) -> None:
 def test_toc_line_is_dropped() -> None:
     assert TOC_LINE.match("12. 주택 위치 안내 ........... 33")
     assert not TOC_LINE.match("12. 주택 위치 안내")
+
+
+def test_overlapping_space_inside_glyph_is_found() -> None:
+    """SH PDF 실제 좌표 모양: "○" 뒤 공백 2개 중 둘째가 "입" 상자 안에서 시작한다 (chunk-v2)."""
+
+    def ch(text: str, x0: float, x1: float, top: float = 177.8) -> dict:
+        return {"text": text, "x0": x0, "x1": x1, "top": top}
+
+    chars = [
+        ch("○", 42.5, 52.3),
+        ch(" ", 52.1, 54.8),  # 글자보다 먼저 시작: 진짜 띄어쓰기
+        ch(" ", 54.8, 57.5),  # "입" 상자 안에서 시작: 빼야 한다
+        ch("입", 54.6, 64.2, 177.9),
+        ch("주", 64.0, 73.6, 177.9),
+        ch(" ", 73.6, 76.3),  # 글자 사이 진짜 띄어쓰기
+        ch("자", 76.3, 85.9, 177.9),
+    ]
+    assert overlapping_spaces(chars) == {(54.8, 177.8)}

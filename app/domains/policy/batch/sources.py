@@ -220,12 +220,38 @@ def find_file(source_dirs: list[Path], pattern: str) -> Path:
     raise FileNotFoundError(f"{dirs} 아래에 '{pattern}' 파일이 없다(읽는 형식: PDF·md·hwpx)")
 
 
+def overlapping_spaces(chars: list[dict[str, Any]]) -> set[tuple[float, float]]:
+    """같은 줄의 글자 상자 안에서 시작하는 공백 문자 위치(x0, top).
+
+    일부 SH PDF는 글머리 기호 뒤 공백 2개가 첫 글자와 겹쳐 찍혀 있다(예: "○" 뒤 공백이
+    "입" 상자 안에서 시작). 글자를 왼쪽부터 늘어놓으면 그 공백이 첫 글자 뒤로 들어가
+    "○ 입 주자", "○ 연 령"이 된다. 글자보다 먼저 시작하는 공백은 진짜 띄어쓰기라 남긴다.
+    """
+    glyphs_by_line: dict[int, list[dict[str, Any]]] = {}
+    for c in chars:
+        if c["text"].strip():
+            glyphs_by_line.setdefault(round(c["top"]), []).append(c)
+    found = set()
+    for c in chars:
+        if c["text"] != " ":
+            continue
+        near = [g for t in (-1, 0, 1) for g in glyphs_by_line.get(round(c["top"]) + t, ())]
+        if any(g["x0"] <= c["x0"] < g["x1"] - 0.5 for g in near):
+            found.add((c["x0"], c["top"]))
+    return found
+
+
 def read_pdf(
     path: Path, first: int | None, last: int | None, x_tolerance: float | None = None
 ) -> list[tuple[int | None, str]]:
     import pdfplumber  # 배치에서만 쓰므로 여기서 불러온다
 
     def text(page) -> str:  # noqa: ANN001
+        bad = overlapping_spaces(page.chars)
+        if bad:
+            page = page.filter(
+                lambda o: not (o.get("object_type") == "char" and (o["x0"], o["top"]) in bad)
+            )
         if x_tolerance is None:
             return page.extract_text() or ""
         # 간격을 좁히면 띄어쓰기가 살아나는 대신 공백이 겹쳐 나와 하나로 줄인다

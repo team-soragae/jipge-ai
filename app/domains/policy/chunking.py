@@ -8,6 +8,7 @@
 - 너무 짧은 조각(제목 줄만 있는 경우 등)은 다음 조각에 붙인다.
 - 너무 긴 조각은 줄 단위로 max_chars 안쪽으로 자른다. 표(`|`로 칸을 나눈 줄) 중간에서
   잘리면 뒤 조각 맨 앞에 표 머리글 줄을 다시 붙인다. 숫자만 남은 행이 무슨 기준인지 알게 하려고.
+  칸 안 글이 여러 줄인 행은 중간에서 자르지 않고 통째로 뒤 조각으로 넘긴다(chunk-v2).
 - 쪽 번호가 없는 문서(웹페이지 md, hwpx)는 page를 None으로 둔다.
 
 파일을 읽는 일은 하지 않는다. 입력은 (페이지 번호 또는 None, 텍스트) 목록이다.
@@ -18,7 +19,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
 # 청크 규칙 버전. 규칙(제목 줄, 크기, 버리는 쪽)을 바꾸면 올린다. 모델 비교 파일은 버전별로 나뉜다
-CHUNK_VERSION = "chunk-v1"
+CHUNK_VERSION = "chunk-v2"  # v2: 표 행을 중간에서 자르지 않음, PDF 겹친 공백 제거
 CLAUSE_MAX = 50  # policy_notice_chunks.clause가 VARCHAR(50)
 LABEL_MAX = 24  # 조항 한 단계 이름의 최대 글자 수
 DEFAULT_MAX_CHARS = 800
@@ -94,28 +95,70 @@ def _is_table_row(line: str) -> bool:
     return " | " in line
 
 
+# 표 칸 안 글의 다음 줄. "1순위 | · 수급자 가구" 다음의 "· 한부모 가족", "(국민임대 기준)"
+_CELL_CONTINUATION = re.compile(r"^[·(※]")
+
+
+def _starts_row(line: str) -> bool:
+    """표의 새 행이 시작하는 줄.
+
+    칸 안 글의 다음 줄(`·`, `(`로 시작)은 `|`가 있어도 이어지는 줄이다.
+    """
+    return _is_table_row(line) and not _CELL_CONTINUATION.match(line)
+
+
+def _last_index(buf: list[str], match) -> int | None:  # noqa: ANN001
+    return next((i for i in range(len(buf) - 1, -1, -1) if match(buf[i])), None)
+
+
 def _split_long(lines: list[str], max_chars: int) -> list[str]:
+    """줄 단위로 max_chars 안쪽으로 자른다.
+
+    표 안에서는 행 중간에서 자르지 않는다. 칸 안 글이 여러 줄이면("1순위 | · 수급자 가구" 다음
+    "· 한부모 가족") 그 행을 통째로 다음 조각으로 넘기고, 다음 조각 앞에 표 머리글을 붙인다.
+    넘길 곳 앞에 머리글 줄만 있으면(표가 막 시작했으면) 머리글째 다음 조각으로 넘긴다.
+    """
     pieces: list[str] = []
     buf: list[str] = []
     size = 0
     header: str | None = None  # 지금 지나는 표의 머리글 줄
 
-    def cut() -> None:
+    def cut(keep_from: int | None) -> list[str]:
+        """buf를 조각으로 내보내고, keep_from부터는 다음 조각으로 넘길 줄로 돌려준다."""
         nonlocal buf, size
+        carry: list[str] = []
+        if keep_from is not None and 0 < keep_from < len(buf):
+            buf, carry = buf[:keep_from], buf[keep_from:]
         pieces.append("\n".join(buf))
         buf, size = [], 0
+        return carry
 
     for line in lines:
-        header = (header or line) if _is_table_row(line) else None
+        in_table = header is not None
+        if _starts_row(line):
+            header = header or line
+        elif not (in_table and (_is_table_row(line) or _CELL_CONTINUATION.match(line))):
+            header = None
         while len(line) > max_chars:  # 한 줄이 너무 길면 글자 수로 자른다
             if buf:
-                cut()
+                cut(None)
             pieces.append(line[:max_chars])
             line = line[max_chars:]
         if buf and size + len(line) + 1 > max_chars:
-            cut()
-            if header is not None and line != header:  # 표 중간에서 잘렸다
-                buf, size = [header], len(header) + 1
+            keep = None
+            if header is not None:
+                if not _starts_row(line):  # 행 중간이다: 그 행을 통째로 넘긴다
+                    keep = _last_index(buf, _starts_row)
+                # 넘길 곳 앞에 머리글 줄(2줄 이하)만 있으면 머리글째 넘긴다
+                at = _last_index(buf, lambda x, h=header: x == h)
+                boundary = len(buf) if keep is None else keep
+                if at is not None and boundary - at <= 2:
+                    keep = at
+            carry = cut(keep)
+            if header is not None and (carry[0] if carry else line) != header:
+                carry = [header, *carry]  # 표 중간에서 잘렸다
+            buf = carry
+            size = sum(len(x) + 1 for x in buf)
         buf.append(line)
         size += len(line) + 1
     if buf:

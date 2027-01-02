@@ -65,8 +65,9 @@
 1. 질문·정책 필터 적용
 2. 공고문 chunk 검색
 3. 점수(1 - 코사인 거리)가 0.70 미만인 문단은 관련 없다고 보고 뺀다(자료에 없는 질문에 엉뚱한 문단이 나오지 않게. 2027-01-01 측정값으로 정했고 평가 후 다시 정한다)
-4. 상위 원문 문단과 출처 반환
-5. 남은 근거가 없으면 `NO_RESULT`
+4. 같은 문서·같은 조항의 바로 뒤 문단, 그다음 앞 문단을 `content`에 붙인다(합쳐 2,000자 이하). 표나 조건이 청크 경계에서 끊겨도 기준 숫자가 빠지지 않게 한다. `chunk_id`·`page`·`score`는 찾은 문단 기준이고, 앞 순위 문단에 이미 붙어 나온 청크는 따로 반환하지 않는다
+5. 상위 원문 문단과 출처 반환
+6. 남은 근거가 없으면 `NO_RESULT`
 
 검색 대상 문서(ai #52, 목록은 `app/domains/policy/batch/sources.yaml`):
 
@@ -75,7 +76,7 @@
 - 쪽 번호가 없는 문서(안내 페이지 md, hwpx)는 `page`가 `null`이다
 
 - `rule_version`: 사용하지 않으면 `null`
-- `data_version`: 목록은 `notices:<가장 최근 수집일 YYYY-MM-DD>`(공고 없으면 `null`), 검색은 `<청크 버전>:<임베딩 모델>`(예: `chunk-v1:gemini-embedding-001`)
+- `data_version`: 목록은 `notices:<가장 최근 수집일 YYYY-MM-DD>`(공고 없으면 `null`), 검색은 `<청크 버전>:<임베딩 모델>`(예: `chunk-v2:gemini-embedding-001`)
 
 ## 6. ToolResult 출력
 

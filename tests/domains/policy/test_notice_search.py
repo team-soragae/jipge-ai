@@ -16,7 +16,7 @@ from app.core.llm_log import start_llm_log
 from app.domains.policy import service
 from app.domains.policy.embedding import EmbeddingProvider, EmbeddingResult
 from app.domains.policy.models import EMBEDDING_DIM, EMBEDDING_MODEL
-from app.domains.policy.notice_search import PassageHit
+from app.domains.policy.notice_search import Neighbors, PassageHit
 from app.domains.policy.schemas import (
     ExecutionContext,
     NoticeSearchOperation,
@@ -129,7 +129,11 @@ def fake_search(monkeypatch):
         calls.append({"vector": list(query_vector), **kwargs})
         return hits
 
+    async def no_neighbors(session, found):
+        return {}
+
     monkeypatch.setattr(service, "search_passages", fake)
+    monkeypatch.setattr(service, "fetch_neighbors", no_neighbors)
     return calls, hits
 
 
@@ -174,7 +178,7 @@ async def test_passages_keep_source_and_order(fake_search) -> None:
     assert result.basis.evaluation_date == date(2026, 12, 28)
     assert result.warnings == []
     assert result.rule_version is None
-    assert result.data_version == f"chunk-v1:{EMBEDDING_MODEL}"
+    assert result.data_version == f"chunk-v2:{EMBEDDING_MODEL}"
 
 
 @pytest.mark.anyio
@@ -201,6 +205,42 @@ async def test_passages_below_min_score_are_dropped(fake_search) -> None:
     result = await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
     assert result.status is ToolResultStatus.NO_RESULT
     assert [w.code for w in result.warnings] == ["POLICY_NO_SUPPORTING_PASSAGE"]
+
+
+@pytest.mark.anyio
+async def test_neighbor_chunks_are_attached_in_order(fake_search, monkeypatch) -> None:
+    """표가 청크 경계에서 끊겨도 같은 조항의 뒤·앞 문단을 붙여 기준 숫자가 빠지지 않게 한다."""
+    _, hits = fake_search
+    hits += [_hit(11, 0.2), _hit(12, 0.22), _hit(30, 0.25)]
+
+    async def neighbors(session, found):
+        return {
+            11: Neighbors(before="앞 문단", after="뒤 문단: 소득 100% 이하"),
+            12: Neighbors(),
+            30: Neighbors(after="다른 문단 뒤"),
+        }
+
+    monkeypatch.setattr(service, "fetch_neighbors", neighbors)
+    result = await service.search_notice_passages(request(), session=None, embedder=FakeEmbedder())
+
+    first, second = result.data.passages
+    assert first.chunk_id == "11"
+    assert first.content.splitlines() == [
+        "앞 문단",
+        _hit(11, 0.2).content,
+        "뒤 문단: 소득 100% 이하",
+    ]
+    # 12는 11의 뒤 문단으로 이미 나왔다. 같은 글을 두 번 보여 주지 않는다
+    assert second.chunk_id == "30"
+    assert second.content.endswith("다른 문단 뒤")
+
+
+def test_context_respects_max_chars() -> None:
+    hit = _hit(11, 0.2)
+    near = Neighbors(before="앞" * 10, after="뒤" * service.CONTEXT_MAX_CHARS)
+    content, used = service.with_context(hit, near)
+    assert content == "앞" * 10 + "\n" + hit.content  # 너무 긴 뒤 문단은 붙이지 않는다
+    assert used == {10, 11}
 
 
 @pytest.mark.anyio
@@ -398,3 +438,73 @@ async def test_db_search_unknown_policy_returns_nothing(search_fixture) -> None:
             s, _vec(0), embedding_model=EMBEDDING_MODEL, top_k=5, policy_ids=["NO_SUCH_POLICY"]
         )
     assert hits == []
+
+
+@pytest.mark.db
+@pytest.mark.anyio
+async def test_db_neighbors_only_from_same_clause() -> None:
+    """앞뒤 청크는 같은 문서·같은 조항일 때만 붙인다. 다른 조항은 다른 내용일 수 있다."""
+    from sqlalchemy import delete
+
+    from app.db.session import dispose_engine, get_sessionmaker
+    from app.domains.policy.models import PolicyNotice, PolicyNoticeChunk
+    from app.domains.policy.notice_search import fetch_neighbors
+
+    notice_id = "test_neighbor_notice"
+
+    async def wipe() -> None:
+        async with get_sessionmaker()() as s, s.begin():
+            await s.execute(delete(PolicyNotice).where(PolicyNotice.notice_id == notice_id))
+
+    await wipe()
+    try:
+        async with get_sessionmaker()() as s, s.begin():
+            s.add(
+                PolicyNotice(
+                    notice_id=notice_id,
+                    provider="SEOUL",
+                    title="테스트 공고",
+                    notice_date=date(2026, 4, 30),
+                    notice_year=2026,
+                    apply_status="CLOSED",
+                    url="https://example.com/notice",
+                )
+            )
+            await s.flush()
+            chunks = [
+                PolicyNoticeChunk(
+                    notice_id=notice_id,
+                    source_title="테스트 공고문",
+                    page=1,
+                    clause=clause,
+                    content=content,
+                    embedding=_vec(0),
+                    embedding_model=EMBEDDING_MODEL,
+                )
+                for clause, content in [
+                    ("입주대상", "표 머리글"),
+                    ("입주대상", "1순위 행"),
+                    ("일정", "접수"),
+                ]
+            ]
+            for chunk in chunks:  # id가 이 순서로 이어지게 하나씩 넣는다
+                s.add(chunk)
+                await s.flush()
+            middle = chunks[1]
+            hit = PassageHit(
+                chunk_id=middle.id,
+                notice_id=notice_id,
+                notice_title="테스트 공고",
+                source_title="테스트 공고문",
+                page=1,
+                clause="입주대상",
+                content="1순위 행",
+                url="https://example.com/notice",
+                distance=0.1,
+            )
+        async with get_sessionmaker()() as s:
+            found = await fetch_neighbors(s, [hit])
+        assert found[hit.chunk_id] == Neighbors(before="표 머리글", after=None)
+    finally:
+        await wipe()
+        await dispose_engine()

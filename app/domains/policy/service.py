@@ -20,7 +20,12 @@ from app.domains.policy.districts import SEOUL_DISTRICTS
 from app.domains.policy.embedding import Embedder, make_embedder
 from app.domains.policy.engine import judge_eligibility
 from app.domains.policy.notice_list import build_notice_list, fetch_notice_rows
-from app.domains.policy.notice_search import search_passages
+from app.domains.policy.notice_search import (
+    Neighbors,
+    PassageHit,
+    fetch_neighbors,
+    search_passages,
+)
 from app.domains.policy.rules import load_rule_set
 from app.domains.policy.schemas import (
     NoticePassage,
@@ -46,6 +51,8 @@ NO_PASSAGE_CODE = "POLICY_NO_SUPPORTING_PASSAGE"
 # 자료에 없는 질문 8개의 1위 점수 0.56~0.695, 관련 질문 20개의 1위 0.75~0.81.
 # 평가(Recall@5) 후 다시 정한다
 MIN_PASSAGE_SCORE = 0.70
+# 찾은 문단에 같은 조항의 앞뒤 문단을 붙인 글의 최대 길이. 청크 하나가 800자 이하라 2~3개 분량
+CONTEXT_MAX_CHARS = 2000
 NO_ACTIVE_NOTICE_CODE = "POLICY_NO_ACTIVE_NOTICE"
 PREVIOUS_NOTICE_CODE = "POLICY_USING_PREVIOUS_NOTICE"
 
@@ -135,6 +142,25 @@ async def policy_search_notices(req: PolicySearchRequest) -> common.ToolResult[P
         return await search_notice_passages(req, session=session, embedder=embedder)
 
 
+def with_context(hit: PassageHit, near: Neighbors | None) -> tuple[str, set[int]]:
+    """찾은 문단에 같은 조항의 뒤 문단, 그다음 앞 문단을 붙인다(CONTEXT_MAX_CHARS 안에서).
+
+    표나 조건이 청크 경계에서 끊기면 기준 숫자가 바로 뒤 문단에 있는 경우가 많아 뒤를 먼저 붙인다.
+    돌려주는 id 묶음은 실제로 글에 들어간 청크다.
+    같은 글을 다른 순위에서 또 보여 주지 않으려고 쓴다.
+    """
+    parts, used = [hit.content], {hit.chunk_id}
+    size = len(hit.content)
+    if near and near.after and size + len(near.after) + 1 <= CONTEXT_MAX_CHARS:
+        parts.append(near.after)
+        used.add(hit.chunk_id + 1)
+        size += len(near.after) + 1
+    if near and near.before and size + len(near.before) + 1 <= CONTEXT_MAX_CHARS:
+        parts.insert(0, near.before)
+        used.add(hit.chunk_id - 1)
+    return "\n".join(parts), used
+
+
 async def search_notice_passages(
     req: PolicySearchRequest, *, session: AsyncSession, embedder: Embedder
 ) -> common.ToolResult[PolicySearchData]:
@@ -184,20 +210,27 @@ async def search_notice_passages(
         source_ids=[h.notice_id for h in hits],
     )
     relevant = [h for h in hits if h.score >= MIN_PASSAGE_SCORE]
-    passages = [
-        NoticePassage(
-            chunk_id=str(h.chunk_id),
-            notice_id=h.notice_id,
-            notice_title=h.notice_title,
-            source_title=h.source_title,
-            page=h.page,
-            clause=h.clause,
-            content=h.content,
-            url=h.url,
-            score=round(h.score, 4),
+    neighbors = await fetch_neighbors(session, relevant) if relevant else {}
+    passages: list[NoticePassage] = []
+    shown: set[int] = set()
+    for h in relevant:
+        if h.chunk_id in shown:  # 앞 순위 문단에 이미 붙어 나왔다
+            continue
+        content, used = with_context(h, neighbors.get(h.chunk_id))
+        shown |= used
+        passages.append(
+            NoticePassage(
+                chunk_id=str(h.chunk_id),
+                notice_id=h.notice_id,
+                notice_title=h.notice_title,
+                source_title=h.source_title,
+                page=h.page,
+                clause=h.clause,
+                content=content,
+                url=h.url,
+                score=round(h.score, 4),
+            )
         )
-        for h in relevant
-    ]
     logger.info(
         "policy_search_notices operation=%s policy_filters=%d results=%d below_min=%d "
         "tokens=%s ms=%d",

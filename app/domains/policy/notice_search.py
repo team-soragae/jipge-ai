@@ -55,17 +55,66 @@ async def search_passages(
         stmt = stmt.where(PolicyNotice.policy_id.in_(list(policy_ids)))
 
     rows = (await session.execute(stmt)).all()
-    return [
-        PassageHit(
-            chunk_id=chunk.id,
-            notice_id=chunk.notice_id,
-            notice_title=title,
-            source_title=chunk.source_title,
-            page=chunk.page,
-            clause=chunk.clause,
-            content=chunk.content,
-            url=url,
-            distance=float(dist),
+    return [_hit_from_row(chunk, title, url, dist) for chunk, title, url, dist in rows]
+
+
+@dataclass(frozen=True)
+class Neighbors:
+    """찾은 청크와 같은 문서·같은 조항의 바로 앞뒤 청크 본문. 없으면 None."""
+
+    before: str | None = None
+    after: str | None = None
+
+
+async def fetch_neighbors(
+    session: AsyncSession, hits: Sequence[PassageHit]
+) -> dict[int, Neighbors]:
+    """찾은 청크마다 앞뒤 청크를 찾는다. 키는 찾은 청크의 chunk_id.
+
+    한 문서의 청크는 적재할 때 순서대로 한 번에 넣어 id가 이어진다(ingest_notices.save).
+    표나 조건이 청크 경계에서 끊겨도 기준 숫자가 바로 다음 청크에 있으면 함께 보여 주려고 쓴다.
+    조항이 없거나 다른 청크는 붙이지 않는다(다른 내용일 수 있다).
+    """
+    if not hits:
+        return {}
+    ids = {h.chunk_id + d for h in hits for d in (-1, 1)}
+    stmt = select(
+        PolicyNoticeChunk.id,
+        PolicyNoticeChunk.notice_id,
+        PolicyNoticeChunk.source_title,
+        PolicyNoticeChunk.clause,
+        PolicyNoticeChunk.content,
+    ).where(PolicyNoticeChunk.id.in_(sorted(ids)))
+    by_id = {row.id: row for row in (await session.execute(stmt)).all()}
+
+    def same_section(hit: PassageHit, other_id: int) -> str | None:
+        row = by_id.get(other_id)
+        if row is None or hit.clause is None:
+            return None
+        same = (row.notice_id, row.source_title, row.clause) == (
+            hit.notice_id,
+            hit.source_title,
+            hit.clause,
         )
-        for chunk, title, url, dist in rows
-    ]
+        return row.content if same else None
+
+    return {
+        h.chunk_id: Neighbors(
+            before=same_section(h, h.chunk_id - 1), after=same_section(h, h.chunk_id + 1)
+        )
+        for h in hits
+    }
+
+
+def _hit_from_row(chunk: PolicyNoticeChunk, title: str, url: str, dist: float) -> PassageHit:
+    return PassageHit(
+        chunk_id=chunk.id,
+        notice_id=chunk.notice_id,
+        notice_title=title,
+        source_title=chunk.source_title,
+        page=chunk.page,
+        clause=chunk.clause,
+        content=chunk.content,
+        url=url,
+        distance=float(dist),
+    )
