@@ -1,7 +1,8 @@
 """공고 내용 질문("행복주택 소득 기준이 뭐야?") 처리. (Part: 에이전트 / 담당: 소민)
 
-Tool이 찾은 공고 문단과 출처를 그대로 보여 준다. LLM이 답을 새로 쓰지 않으므로 공고에 없는
-내용을 지어내지 않는다(REQ-035). 카드와 저장 결과는 만들지 않는다(공통 계약 7.4절).
+Tool이 찾은 공고 문단을 LLM이 짧게 요약하고(notice_llm.py), 출처는 코드가 붙인다.
+답변 규칙은 docs/agent/prompt-policy.md 5.2절을 따른다.
+카드와 저장 결과는 만들지 않는다(공통 계약 7.4절).
 """
 
 import re
@@ -9,9 +10,11 @@ from typing import Any
 
 from app.agent.intent import Intent, SlotPath
 
-MAX_PASSAGES = 2  # 답변에 보여 주는 문단 수
-# 한 공고 안에서만 찾는 기능이 Tool에 없다. 최대로 받아서 그 공고의 문단만 고른다
-ONE_NOTICE_TOP_K = 10
+MAX_PASSAGES = 2  # 질문과 비슷한 순서로 고르는 문단 수
+# 고른 문단과 같은 쪽이라 함께 쓰는 문단 수. LLM에 보내는 글이 너무 길어지지 않게 막는다
+MAX_SAME_PAGE = 3
+# Tool이 받는 최대. 같은 공고나 같은 쪽만 찾는 기능이 Tool에 없어, 많이 받아서 고른다
+SEARCH_TOP_K = 10
 MAX_QUESTION_CHARS = 500  # Tool이 받는 길이
 # 앞에서 본 공고를 가리키는 말. 띄어쓰기 없이 적는다
 POINTING_WORDS = ("이공고", "그공고", "저공고", "해당공고", "이거", "그거", "이건")
@@ -19,12 +22,14 @@ POINTING_WORDS = ("이공고", "그공고", "저공고", "해당공고", "이거
 GUIDE_TITLE = re.compile(r"^\[[^\]]*안내\] ")
 # "240만원", "3,600만 원". "1인 가구"의 숫자는 지우지 않는다
 MONEY = re.compile(r"\d[\d,.]*\s*(?:(?:억|천만|백만|만)\s*원?|원)")
+# LLM이 한 줄에 이어 쓴 목록. "기준이에요. - 1순위: …"
+INLINE_ITEM = re.compile(r"(?<=[.:]) +- ")
 CARD_COUNT = re.compile(r"^공고 \d+건: ")
 
 NO_PASSAGE_TEXT = (
     "공고 자료에서 관련 내용을 찾지 못했어요. 공고 카드에서 제목을 누르면 원문을 볼 수 있어요."
 )
-GUIDE_NOTE = "안내 페이지의 내용이 공고문과 다르면 공고문을 따라 주세요."
+NO_SUMMARY_TEXT = "답을 짧게 정리하지 못했어요. 아래 출처에서 확인해 주세요."
 
 
 def points_to_notice(text: str) -> bool:
@@ -65,45 +70,57 @@ def make_question(text: str, intent: Intent, title: str | None) -> str:
     return question[:MAX_QUESTION_CHARS]
 
 
-def count_to_search(title: str | None) -> int:
-    """Tool에 달라고 할 문단 수. 공고를 정하지 않았으면 보여 줄 만큼만 받는다."""
-    return MAX_PASSAGES if title is None else ONE_NOTICE_TOP_K
+def choose_passages(result: dict[str, Any], title: str | None) -> list[dict[str, Any]]:
+    """답변에 쓸 문단을 비슷한 순서로 고른다. title이 있으면 그 공고의 문단만 쓴다.
 
-
-def describe_passages(result: dict[str, Any], title: str | None) -> str:
-    """찾은 문단을 비슷한 순서로 보여 준다. title이 있으면 그 공고의 문단만 쓴다.
-
-    Tool은 관련이 적어도 가장 비슷한 문단을 준다. 그래서 없을 수도 있다고 알린다.
+    순위 표는 순위마다 다른 문단으로 나뉘어 있다. 한 순위만 말하지 않게, 찾은 문단 중
+    고른 문단과 같은 문서, 같은 쪽인 것을 바로 뒤에 함께 넣는다.
     """
-    passages = [
+    found = [
         passage
         for passage in result["data"]["passages"]
         # 카드 요약의 이름은 길면 잘려 있다
         if title is None or passage["notice_title"].startswith(title)
-    ][:MAX_PASSAGES]
-    if not passages:
-        return NO_PASSAGE_TEXT
-    # 같은 질문에 공고문과 안내 페이지가 함께 나오면 공고문을 먼저 보여 준다
-    passages.sort(key=_is_guide)
-    parts = [
-        "공고 자료에서 질문과 가장 비슷한 부분이에요. "
-        "찾으시는 내용이 아니라면 공고 자료에 없는 내용일 수 있어요.",
-        *map(_describe_passage, passages),
     ]
-    if any(map(_is_guide, passages)):
-        parts.append(GUIDE_NOTE)
-    return "\n\n".join(parts)
+    picked, rest = found[:MAX_PASSAGES], found[MAX_PASSAGES:]
+    pages = [_page_of(passage) for passage in picked]
+    same_page = [p for p in rest if p["page"] is not None and _page_of(p) in pages][:MAX_SAME_PAGE]
+    passages = sorted(picked + same_page, key=lambda p: pages.index(_page_of(p)))
+    # 같은 질문에 공고문과 안내 페이지가 함께 나오면 공고문을 먼저 쓴다
+    return sorted(passages, key=_is_guide)
+
+
+def compose_notice_answer(answer: str, passages: list[dict[str, Any]]) -> str:
+    """LLM의 짧은 답 뒤에 출처를 붙인다. passages는 답에 쓴 문단이다."""
+    return INLINE_ITEM.sub("\n- ", answer.strip()) + "\n\n" + list_sources(passages)
+
+
+def point_to_source(passages: list[dict[str, Any]]) -> str:
+    """LLM 답을 쓸 수 없을 때 어느 문서를 보면 되는지 알린다."""
+    return f"{NO_SUMMARY_TEXT}\n\n{list_sources(passages)}"
+
+
+def list_sources(passages: list[dict[str, Any]]) -> str:
+    """문서 이름과 링크를 적는다. 한 공고의 문서들은 링크가 같을 수 있어 링크마다 묶는다."""
+    links: dict[str, list[str]] = {}
+    for passage in passages:
+        names = links.setdefault(passage["url"], [])
+        if (name := name_document(passage)) not in names:
+            names.append(name)
+    return "\n".join(
+        line for url, names in links.items() for line in (*(f"출처: {n}" for n in names), url)
+    )
+
+
+def _page_of(passage: dict[str, Any]) -> tuple[str, str, int | None]:
+    return passage["notice_id"], passage["source_title"], passage["page"]
+
+
+def name_document(passage: dict[str, Any]) -> str:
+    """LLM과 사용자에게 보여 줄 문서 이름. "[포털 안내] 행복주택" → "행복주택 안내 페이지"."""
+    title = passage["source_title"]
+    return f"{GUIDE_TITLE.sub('', title)} 안내 페이지" if _is_guide(passage) else title
 
 
 def _is_guide(passage: dict[str, Any]) -> bool:
     return GUIDE_TITLE.match(passage["source_title"]) is not None
-
-
-def _describe_passage(passage: dict[str, Any]) -> str:
-    place = [passage["source_title"]]
-    if passage["page"] is not None:
-        place.append(f"{passage['page']}쪽")
-    if passage["clause"]:
-        place.append(passage["clause"])
-    # 자르지 않는다. 표나 조건의 뒷부분이 사라진다. 문단은 적재할 때 이미 나눠 두었다
-    return f"■ {', '.join(place)}\n{passage['content'].strip()}\n원문: {passage['url']}"

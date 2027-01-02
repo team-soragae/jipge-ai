@@ -11,10 +11,13 @@ from fastapi.testclient import TestClient
 from httpx import Response
 
 from app.agent import tool_runner
+from app.agent.chain import NO_REGION_TEXT, NOTICES_FAILED_TEXT, WAIT_REGION_TEXT
 from app.agent.follow_up import SAME_NOTICES_TEXT
 from app.agent.general_llm import GeneralAnswer, GeneralKind, GeneralLLM
 from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.agent.llm_limit import LLMCallLimitError
+from app.agent.notice_llm import NoticeAnswer
+from app.agent.notice_text import NO_PASSAGE_TEXT, NO_SUMMARY_TEXT
 from app.agent.report_llm import LawNote, ReportAnswer
 from app.agent.report_text import NO_LAW_TEXT, NO_REPORT_TEXT
 from app.agent.what_if import ASK_SUPPOSED_TEXT
@@ -27,6 +30,7 @@ from app.api.agent import (
     OnboardingInput,
     _run_turn,
     _split_tokens,
+    _token_delay,
 )
 from app.clients import spring
 from app.clients.jwks import UpstreamUnavailableError
@@ -53,6 +57,15 @@ def test_split_tokens(text: str, expected: list[str]) -> None:
 def test_split_tokens_join_back(text: str) -> None:
     # 조각을 다 붙이면 원래 문장이어야 화면에 같은 답변이 그려진다
     assert "".join(_split_tokens(text)) == text
+
+
+@pytest.mark.parametrize(
+    ("count", "total"),
+    [(1, 0.05), (20, 1.0), (60, 3.0), (61, 3.0), (400, 3.0)],
+)
+def test_token_delay_limits_total(count: int, total: float) -> None:
+    # 짧은 답변은 원래 속도로, 긴 답변은 합이 3초를 넘지 않게 보낸다
+    assert _token_delay(count) * count == pytest.approx(total)
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +142,7 @@ def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     # .env에 키가 있어도 테스트에서 실제 Gemini를 부르지 않는다
     monkeypatch.setattr(agent, "get_intent_llm", lambda: None)
     monkeypatch.setattr(agent, "get_report_llm", lambda: None)
+    monkeypatch.setattr(agent, "get_notice_llm", lambda: None)
     monkeypatch.setattr(agent, "get_general_llm", lambda: None)
     return calls
 
@@ -1045,30 +1059,54 @@ async def test_same_notices_are_not_called_new(run_turn_calls, monkeypatch) -> N
     assert second == SAME_NOTICES_TEXT
 
 
-@pytest.mark.anyio
-async def test_notice_text_question_answers_without_card_or_result(
-    run_turn_calls, monkeypatch
-) -> None:
-    """찾은 문단을 답변으로 보낸다. 카드와 저장 결과는 없고 조건도 그대로다(공통 계약 7.4절)."""
-    questions = []
-    title = "행복주택 모집공고"
+NOTICE_TITLE = "행복주택 모집공고"
+NOTICE_PASSAGES = [
+    {
+        "notice_id": "n_1",
+        "notice_title": NOTICE_TITLE,
+        "source_title": NOTICE_TITLE,
+        "page": page,
+        "clause": None,
+        "content": "만 19세 이상 39세 이하",
+        "url": f"https://example.com/{page}",
+    }
+    for page in (3, 4)
+]
+
+
+@pytest.fixture
+def notice_text(monkeypatch) -> dict[str, Any]:
+    """공고 검색과 답변 LLM을 가짜로 바꾼다. 값을 바꾸면 다른 답이나 실패를 흉내 낼 수 있다."""
+    fake: dict[str, Any] = {
+        "passages": NOTICE_PASSAGES,
+        "answer": NoticeAnswer(passages=[2, 2], ranks=[], answer="LLM 요약이에요."),
+        "searches": [],
+        "questions": [],
+    }
 
     async def fake_search(question: str, top_k: int, evaluation_date: Any) -> tool_runner.ToolRun:
-        questions.append((question, top_k))
-        passage = {
-            "notice_title": title,
-            "source_title": title,
-            "page": 3,
-            "clause": None,
-            "content": "만 19세 이상 39세 이하",
-            "url": "https://example.com/1",
-        }
-        result = {"status": "OK", "data": {"passages": [passage]}, "missing_fields": []}
+        fake["searches"].append((question, top_k))
+        result = {"status": "OK", "data": {"passages": fake["passages"]}, "missing_fields": []}
         return tool_runner.ToolRun(result, {"operation": "SEARCH_PASSAGES"}, called=True)
 
+    async def llm(question: str, passages: list[dict[str, Any]]) -> NoticeAnswer:
+        fake["questions"].append(question)
+        if isinstance(fake["answer"], Exception):
+            raise fake["answer"]
+        return fake["answer"]
+
     monkeypatch.setattr(agent, "search_notice_text", fake_search)
+    monkeypatch.setattr(agent, "get_notice_llm", lambda: llm)
     monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(TaskName.SEARCH_NOTICE_TEXT))
-    summary = f"공고 1건: {title}(서울 전체, 접수 예정)"
+    return fake
+
+
+@pytest.mark.anyio
+async def test_notice_text_question_answers_without_card_or_result(
+    run_turn_calls, notice_text
+) -> None:
+    """요약과 쓴 문단의 링크를 보낸다. 카드와 저장 결과는 없고 조건도 그대로다(공통 계약 7.4절)."""
+    summary = f"공고 1건: {NOTICE_TITLE}(서울 전체, 접수 예정)"
     messages = [
         {"role": "ASSISTANT", "components": [{"type": "NoticeListCard", "fallbackText": summary}]}
     ]
@@ -1076,11 +1114,48 @@ async def test_notice_text_question_answers_without_card_or_result(
 
     await run_message(turn, "이 공고 신청 자격 알려 줘")
 
-    assert questions == [(f"{title} 이 공고 신청 자격 알려 줘", 10)]
-    assert "만 19세 이상 39세 이하" in run_turn_calls["answer"][0]
+    question = f"{NOTICE_TITLE} 이 공고 신청 자격 알려 줘"
+    assert notice_text["searches"] == [(question, 10)]
+    assert notice_text["questions"] == [question]
+    [answer] = run_turn_calls["answer"]
+    assert answer.startswith("LLM 요약이에요.")
+    assert answer.count("https://example.com/4") == 1
+    assert "https://example.com/3" not in answer
     assert run_turn_calls["results"] == [[]]
     assert run_turn_calls["state"] == [SAVED_STATE]
     assert [event for event, _ in run_turn_calls["events"] if event == "card"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error", [ValueError("UNKNOWN_MONEY"), TimeoutError(), LLMCallLimitError(), None]
+)
+async def test_notice_answer_points_to_source_without_summary(
+    run_turn_calls, notice_text, monkeypatch, error
+) -> None:
+    """요약을 쓸 수 없거나 LLM이 꺼져 있으면(None) 원문 위치를 안내하고 정상으로 끝낸다."""
+    if error:
+        notice_text["answer"] = error
+    else:
+        monkeypatch.setattr(agent, "get_notice_llm", lambda: None)
+    await run_message(TURN, "행복주택 공고 신청 자격 알려 줘")
+    [answer] = run_turn_calls["answer"]
+    assert answer.startswith(NO_SUMMARY_TEXT)
+    assert f"출처: {NOTICE_TITLE}\n" in answer
+    assert "만 19세" not in answer
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("found", [True, False])
+async def test_notice_answer_says_nothing_was_found(run_turn_calls, notice_text, found) -> None:
+    """찾은 문단이 없거나, 찾았어도 그 안에 답이 없으면 찾지 못했다고 말한다."""
+    notice_text["answer"] = NoticeAnswer(passages=[], ranks=[], answer="")
+    if not found:
+        notice_text["passages"] = []
+    await run_message(TURN, "행복주택 공고에 주차비 나와 있어?")
+    assert run_turn_calls["answer"] == [NO_PASSAGE_TEXT]
+    assert len(notice_text["questions"]) == int(found)
 
 
 @pytest.mark.anyio
@@ -1335,6 +1410,124 @@ async def test_llm_failure_uses_fixed_answer(run_turn_calls, report_llm, error) 
     await run_message(REPORT_TURN, "근저당 괜찮아?")
     assert REPORT_DATA["summary"] in run_turn_calls["answer"][0]
     assert run_turn_calls["events"][-1][0] == "done"
+
+
+# ---------------------------------------------------------------------------
+# 지역추천 → 공고 찾기: 추천한 동네의 구로 공고를 찾는다 (Refs #30, REQ-022, REQ-028)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def linked(run_turn_calls, monkeypatch) -> dict[str, Any]:
+    """추천과 공고를 함께 요청한 문장. setup으로 추천 결과와 공고 오류를 바꾼다."""
+    setup: dict[str, Any] = {"regions": None, "notice_error": None, "notice_inputs": []}
+    housing = load_mock_result("housing_recommend_regions")
+
+    class FakeHousing:
+        args_schema = get_tool("housing_recommend_regions").args_schema
+
+        async def ainvoke(self, tool_input: dict[str, Any]) -> ToolResult[Any]:
+            if setup["regions"] is None:
+                return ToolResult[Any](**housing)
+            data = {**housing["data"], "regions": setup["regions"]}
+            return ToolResult[Any](**{**housing, "status": "NO_RESULT", "data": data})
+
+    class FakeNotices:
+        args_schema = get_tool("policy_search_notices").args_schema
+
+        async def ainvoke(self, tool_input: dict[str, Any]) -> ToolResult[Any]:
+            setup["notice_inputs"].append(tool_input)
+            if setup["notice_error"]:
+                raise setup["notice_error"]
+            basis = {"evaluation_date": tool_input["execution_context"]["evaluation_date"]}
+            data = {"notices": [], "passages": []}
+            empty = {"missing_fields": [], "warnings": [], "assumptions": []}
+            versions = {"rule_version": None, "data_version": None}
+            return ToolResult[Any](status="NO_RESULT", data=data, basis=basis, **empty, **versions)
+
+    async def llm(text: str) -> Intent:
+        # 공고를 먼저 말한 문장이다. 그래도 추천을 먼저 실행해야 한다
+        return Intent(
+            task=TaskName.FIND_NOTICES, extra_tasks=[TaskName.RECOMMEND_REGIONS], slots=[]
+        )
+
+    fakes = {"housing_recommend_regions": FakeHousing(), "policy_search_notices": FakeNotices()}
+    monkeypatch.setattr(tool_runner, "get_tool", fakes.__getitem__)
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+    return setup
+
+
+def card_types(calls: dict[str, list[Any]]) -> list[str]:
+    return [data["type"] for event, data in calls["events"] if event == "card"]
+
+
+@pytest.mark.anyio
+async def test_notices_are_found_in_recommended_districts(run_turn_calls, linked) -> None:
+    """추천한 동네의 구를 겹치지 않게 넘긴다. 카드 2개와 결과 2개를 같은 순서로 저장한다."""
+    await run_message({**TURN, "state": READY_STATE}, "공고 찾아줘. 동네도 추천해주고")
+
+    # 목업의 동네 3개는 모두 동대문구다
+    assert [item["district_codes"] for item in linked["notice_inputs"]] == [["11230"]]
+    assert card_types(run_turn_calls) == [REGION_CARD, "NoticeListCard"]
+    [results] = run_turn_calls["results"]
+    assert [item["tool"] for item in results] == ["recommend_regions", "search_notices"]
+    assert "동대문구의 공고도 찾아봤어요" in run_turn_calls["answer"][0]
+    # 추천한 구를 사용자가 말한 희망 지역으로 저장하지 않는다
+    assert run_turn_calls["state"] == [READY_STATE]
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("error", [ExternalAPIError("DB 장애"), RuntimeError("예상 못한 오류")])
+async def test_region_card_stays_when_notices_fail(run_turn_calls, linked, error) -> None:
+    """공고만 실패하면 추천은 그대로 저장하고, 공고를 찾지 못했다고 알린다."""
+    linked["notice_error"] = error
+
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천하고 공고도 찾아줘")
+
+    assert card_types(run_turn_calls) == [REGION_CARD]
+    [results] = run_turn_calls["results"]
+    assert [item["tool"] for item in results] == ["recommend_regions"]
+    assert NOTICES_FAILED_TEXT in run_turn_calls["answer"][0]
+    assert run_turn_calls["fail"] == []
+    assert run_turn_calls["events"][-1][0] == "done"
+
+
+@pytest.mark.anyio
+async def test_notices_are_not_searched_without_region(run_turn_calls, linked) -> None:
+    """추천 결과가 없으면 서울 전체로 넓혀 찾지 않는다(agent-runtime 6절)."""
+    linked["regions"] = []
+
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천하고 공고도 찾아줘")
+
+    assert linked["notice_inputs"] == []
+    assert card_types(run_turn_calls) == [REGION_CARD]
+    assert NO_REGION_TEXT in run_turn_calls["answer"][0]
+
+
+@pytest.mark.anyio
+async def test_missing_condition_is_asked_before_notices(run_turn_calls, linked) -> None:
+    """추천 조건이 부족하면 조건을 묻고, 공고는 아직 찾지 않았다고 알린다."""
+    await run_message(TURN, "동네 추천하고 공고도 찾아줘")
+
+    assert linked["notice_inputs"] == []
+    assert card_types(run_turn_calls) == []
+    assert WAIT_REGION_TEXT in run_turn_calls["answer"][0]
+    assert run_turn_calls["state"][0]["pendingQuestion"]["task"] == "RECOMMEND_REGIONS"
+
+
+@pytest.mark.anyio
+async def test_unlinked_request_is_told(run_turn_calls, monkeypatch) -> None:
+    """아직 잇지 못하는 작업을 말없이 빠뜨리지 않는다."""
+
+    async def llm(text: str) -> Intent:
+        extra = [TaskName.JUDGE_ELIGIBILITY]
+        return Intent(task=TaskName.RECOMMEND_REGIONS, extra_tasks=extra, slots=[])
+
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천하고 지원금도 알려줘")
+
+    assert card_types(run_turn_calls) == [REGION_CARD]
+    assert "지원정책 자격 확인" in run_turn_calls["answer"][0]
 
 
 # 맡을 작업이 없는 말은 LLM이 맥락에 맞게 답한다 (Refs #31)
