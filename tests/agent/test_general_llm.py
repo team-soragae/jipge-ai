@@ -14,6 +14,7 @@ from app.agent.general_llm import (
     GeneralKind,
     check_general,
     compose_general,
+    make_general_input,
     make_general_llm,
 )
 
@@ -73,3 +74,40 @@ async def test_rejected_answer_is_not_returned() -> None:
     llm = make_general_llm(RunnableLambda(lambda _: bad), 1.0)
     with pytest.raises(ValueError, match="UNKNOWN_NUMBER"):
         await llm("중개 수수료가 얼마야?")
+
+
+HISTORY = [
+    {"role": "USER", "content": "통근은 20분이면 좋겠어", "components": []},
+    {"role": "ASSISTANT", "content": "지역 3곳을 찾았어요.", "components": []},
+]
+
+
+def test_first_question_is_sent_alone() -> None:
+    assert make_general_input("전입신고가 뭐야?", []) == "전입신고가 뭐야?"
+
+
+@pytest.mark.anyio
+async def test_recent_messages_are_sent_with_question() -> None:
+    sent = []
+
+    def reply(messages: list[tuple[str, str]]) -> GeneralAnswer:
+        sent.append(messages[-1][1])
+        return GeneralAnswer(kind=GeneralKind.UNCLEAR, answer="무엇을 찾아 드릴까요?")
+
+    await make_general_llm(RunnableLambda(reply), 1.0)("그럼 월세는?", HISTORY)
+
+    assert sent[0].startswith("[지난 대화]\n사용자: 통근은 20분이면 좋겠어\n집게: ")
+    assert sent[0].endswith("[이번 말]\n그럼 월세는?")
+
+
+@pytest.mark.anyio
+async def test_only_numbers_said_by_user_can_be_repeated() -> None:
+    """지난 답변의 수치는 다시 말하지 못한다. 근거 없이 결과를 옮기는 것을 막는다."""
+
+    def llm(answer: str):
+        result = GeneralAnswer(kind=GeneralKind.UNCLEAR, answer=answer)
+        return make_general_llm(RunnableLambda(lambda _: result), 1.0)
+
+    await llm("통근 20분으로 찾을까요?")("그걸로", HISTORY)
+    with pytest.raises(ValueError, match="UNKNOWN_NUMBER"):
+        await llm("지역 3곳이 있어요.")("그걸로", HISTORY)

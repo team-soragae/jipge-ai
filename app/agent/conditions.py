@@ -106,6 +106,29 @@ def _read(conditions: dict[str, Any], path: str) -> Any | None:
     return value
 
 
+def drop_guessed_size(intent: Intent, state: dict[str, Any], text: str) -> Intent:
+    """ "혼자 살아"로 짐작한 가구원 1명을, 배우자나 자녀가 있는 것을 알면 뺀다. 그때는 따로 묻는다.
+
+    가구원 수에는 떨어져 사는 배우자와 자녀도 들어간다. 1명으로 잘못 보면 소득 기준이 낮아져
+    대상인 사람을 떨어뜨린다.
+    """
+    conditions = state.get("conditions") or {}
+    has_family = (
+        _read(conditions, "person.maritalStatus") == "MARRIED"
+        or _read(conditions, "person.hasChildren") is True
+        or (_read(conditions, SlotPath.HOUSEHOLD_SIZE) or 1) > 1
+    )
+    if not has_family or says_household_size(text):
+        return intent
+    return drop_conditions(intent, [f"conditions.{SlotPath.HOUSEHOLD_SIZE}"])
+
+
+def says_household_size(text: str) -> bool:
+    """가구원 수를 직접 말했는지 본다. 아니면 "혼자 살아"에서 짐작한 값이다."""
+    normalized = text.replace(" ", "")
+    return any(word in normalized for word in ("가구원", "식구", "배우자", "자녀"))
+
+
 def drop_conditions(intent: Intent, paths: list[str]) -> Intent:
     """Tool이 받지 못한 조건을 뺀다. paths는 state 경로다. 나머지 조건은 그대로 저장한다."""
     slots = [slot for slot in intent.slots if f"conditions.{slot.path}" not in paths]
@@ -123,4 +146,15 @@ def merge_conditions(conditions: dict[str, Any], changes: Mapping[str, Any]) -> 
                 target[key] = {}
             target = target[key]
         target[last] = value
+    _keep_one_birth(merged, changes)
     return merged
+
+
+def _keep_one_birth(conditions: dict[str, Any], changes: Mapping[str, Any]) -> None:
+    """출생연도와 생년월일은 나중에 말한 하나만 둔다. 연도가 같으면 더 자세한 생년월일을 둔다."""
+    person = conditions.get("person") or {}
+    if changes.get(SlotPath.PERSON_BIRTHDATE):
+        person.pop("birthYear", None)
+    elif changes.get(SlotPath.PERSON_BIRTHYEAR) and person.get("birthDate"):
+        same_year = person["birthDate"].startswith(str(person["birthYear"]))
+        person.pop("birthYear" if same_year else "birthDate")

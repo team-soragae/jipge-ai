@@ -238,3 +238,50 @@ def test_notice_input(conditions: dict[str, Any], codes: list[str]) -> None:
     }
     assert assumptions == []
     get_tool("policy_search_notices").args_schema(**tool_input)
+
+
+# ---------------------------------------------------------------------------
+# 출생연도와 월세로 채우는 값
+# ---------------------------------------------------------------------------
+def test_birth_year_is_filled_and_recorded() -> None:
+    conditions = {"person": {"birthYear": 1999}}
+    tool_input, assumptions = build_policy_input(conditions, date(2027, 1, 2))
+    assert tool_input["person"] == {"birth_date": date(1999, 12, 31)}
+    assert [item["reason_code"] for item in assumptions] == ["ADAPTER_DERIVED_BIRTH_YEAR"]
+    assert conditions == {"person": {"birthYear": 1999}}  # 받은 조건은 고치지 않는다
+
+
+@pytest.mark.parametrize(
+    ("person", "expected"),
+    [
+        ({"birthYear": 1997}, {}),  # 올해 만 30세가 된다. 생일을 물어야 한다
+        ({"birthYear": 1997, "birthDate": "1997-03-05"}, {"birth_date": "1997-03-05"}),
+    ],
+)
+def test_birth_date_is_not_guessed(person: dict[str, Any], expected: dict[str, Any]) -> None:
+    tool_input, assumptions = build_policy_input({"person": person}, date(2027, 1, 2))
+    assert (tool_input["person"], assumptions) == (expected, [])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("year", [y for y in range(1984, 2011) if y != 1997])
+async def test_birthday_does_not_change_result(year: int) -> None:
+    """올해 만 30세가 되는 해가 아니면 생일이 언제든 판정이 같다. 그래서 연도만 묻는다."""
+    tool, results = get_tool("policy_judge_eligibility"), []
+    for birth in (date(year, 1, 1), date(year, 12, 31)):
+        tool_input, _ = build_policy_input({"person": {"birthDate": birth}}, date(2027, 1, 2))
+        results.append((await tool.ainvoke(tool_input)).model_dump())
+    assert results[0] == results[1]
+
+
+@pytest.mark.parametrize(
+    ("lease", "tenure"),
+    [
+        ({"monthlyRentKrw": 500_000}, "MONTHLY_RENT"),
+        ({"monthlyRentKrw": 0}, None),
+        ({"monthlyRentKrw": 500_000, "tenureType": "JEONSE"}, "JEONSE"),
+    ],
+)
+def test_paying_rent_means_monthly_rent(lease: dict[str, Any], tenure: str | None) -> None:
+    tool_input, _ = build_policy_input({"lease": lease}, date(2027, 1, 2))
+    assert tool_input["lease"].get("tenure_type") == tenure

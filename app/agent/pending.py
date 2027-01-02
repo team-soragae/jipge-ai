@@ -8,7 +8,7 @@
 import re
 from typing import Any
 
-from app.agent.intent import Intent, Scope, TaskName, collect_slots
+from app.agent.intent import Intent, Scope, SlotPath, TaskName, collect_slots
 
 # 문장 전체가 승낙이나 거절일 때만 맞다. "응 근데 월세는?"은 아니다. 띄어쓰기와 문장부호는 빼고 본다
 YES = re.compile(
@@ -19,6 +19,19 @@ NO = re.compile(
     r"아니야?|아니요|아뇨|아니오|ㄴㄴ?|싫어요?|괜찮아요?|됐어요?|필요없어요?|안해도돼요?"
 )
 NOT_LETTER = re.compile(r"[^가-힣ㄱ-ㅎ]")
+# 지금 집을 물었을 때 "1000에 50", "관악구"처럼 값만 답한 문장. 의도 분석은 찾는 집으로 읽는다.
+# 다른 말이 섞이면 맞지 않는다. "월세 50 이하로 찾아줘"는 실제로 집을 찾는 말이다
+HOME_ANSWER = re.compile(
+    r"(?:[가-힣]{1,3}구|지금|현재|보증금|월세|전세|집|\d+|[억천백십만원]"
+    r"|살고있어요?|살아요?|내고있어요?|정도|입니다|이에요|예요|이고|이야|이요|에|은|는|로|이|야|요)++"
+)
+NOT_HOME_ANSWER = re.compile(r"[^가-힣0-9a-zA-Z]")
+SEARCH_TO_HOME = {
+    SlotPath.BUDGET_DEPOSITMAXKRW: SlotPath.LEASE_DEPOSITKRW,
+    SlotPath.BUDGET_MONTHLYRENTMAXKRW: SlotPath.LEASE_MONTHLYRENTKRW,
+    SlotPath.REGION_SIGUNGUCODES: SlotPath.LEASE_SIGUNGUCODE,
+    SlotPath.HOUSING_RENTTYPES: SlotPath.LEASE_TENURETYPE,
+}
 DECLINED_TEXT = "알겠어요. 필요하면 언제든 말씀해 주세요."
 
 
@@ -46,7 +59,32 @@ def make_pending(task: TaskName, missing_paths: list[str]) -> dict[str, Any]:
     # 거래 유형을 물으면 "월세 50만원"처럼 월세 상한으로 답하기도 한다
     if "conditions.housing.rentTypes" in missing_paths:
         missing_paths = [*missing_paths, "conditions.budget.monthlyRentMaxKrw"]
+    # 생년월일을 물으면 "1999년생"처럼 연도만 답하기도 한다
+    if "conditions.person.birthDate" in missing_paths:
+        missing_paths = [*missing_paths, "conditions.person.birthYear"]
     return {"task": task.value, "paths": missing_paths}
+
+
+def read_as_current_home(intent: Intent, pending: dict[str, Any] | None, text: str) -> Intent:
+    """자격 확인에서 지금 집을 물었고 값만 답했으면, 찾는 집이 아니라 지금 집의 조건으로 읽는다."""
+    if pending is None or pending["task"] != TaskName.JUDGE_ELIGIBILITY:
+        return intent
+    if intent.task not in (None, TaskName.RECOMMEND_REGIONS):
+        return intent
+    asked_home = any(f"conditions.{path}" in pending["paths"] for path in SEARCH_TO_HOME.values())
+    if not asked_home or not HOME_ANSWER.fullmatch(NOT_HOME_ANSWER.sub("", text)):
+        return intent
+    home_paths = set(SEARCH_TO_HOME.values())
+    slots = [
+        slot.model_copy(update={"path": SEARCH_TO_HOME.get(slot.path, slot.path)})
+        for slot in intent.slots
+        if slot.path in SEARCH_TO_HOME or slot.path in home_paths
+    ]
+    if not slots:
+        return intent
+    return intent.model_copy(
+        update={"task": TaskName.JUDGE_ELIGIBILITY, "slots": slots, "extra_tasks": []}
+    )
 
 
 def resume_task(intent: Intent, pending: dict[str, Any] | None, text: str) -> Intent:

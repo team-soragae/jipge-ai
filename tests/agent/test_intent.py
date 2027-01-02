@@ -129,6 +129,13 @@ def slot(
         (slot("asset.ownsHome", "false"), False),
         (slot("housing.rentTypes", "JEONSE"), "JEONSE"),
         (slot("work.address", " 성수역 "), "성수역"),
+        (slot("person.birthYear", "1999"), 1999),
+        (slot("person.birthYear", "99년생"), 1999),
+        (slot("person.birthYear", "03"), 2003),
+        (slot("person.birthDate", "1999-03-05"), "1999-03-05"),
+        (slot("person.livesWithParents", "false"), False),
+        (slot("household.size", "2명"), 2),
+        (slot("lease.tenureType", "MONTHLY"), "MONTHLY_RENT"),
         # 바꿀 수 없으면 None
         (slot("region.sigunguCodes", "서울"), None),
         (slot("lease.depositKrw", ""), None),
@@ -136,6 +143,9 @@ def slot(
         (slot("budget.depositMaxKrw", "nan", "MANWON"), None),
         (slot("housing.rentTypes", "월세"), None),
         (slot("preferences", "QUIET"), None),
+        (slot("person.birthYear", "28살"), None),
+        (slot("person.birthDate", "1999-02-30"), None),
+        (slot("household.size", "0"), None),
         (slot("work.address", " "), None),
     ],
 )

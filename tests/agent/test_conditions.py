@@ -90,3 +90,18 @@ def test_merge_conditions_starts_empty() -> None:
     assert merge_conditions({}, {INCOME: 3_000_000}) == {
         "income": {"householdMonthlyKrw": 3_000_000}
     }
+
+
+@pytest.mark.parametrize(
+    ("saved", "said", "expected"),
+    [
+        ({"birthYear": 1999}, {"person.birthDate": "1999-03-05"}, {"birthDate": "1999-03-05"}),
+        ({"birthDate": "1999-03-05"}, {"person.birthYear": 1999}, {"birthDate": "1999-03-05"}),
+        ({"birthDate": "1999-03-05"}, {"person.birthYear": 1998}, {"birthYear": 1998}),
+    ],
+    ids=["생일을-더-말함", "같은-연도", "연도를-고침"],
+)
+def test_keeps_one_birth_value(
+    saved: dict[str, Any], said: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    assert merge_conditions({"person": saved}, said) == {"person": expected}

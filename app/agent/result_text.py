@@ -10,6 +10,15 @@ from typing import Any
 from app.agent.cards import FIELD_LABELS, describe_relax
 from app.agent.condition_text import SIGUNGU_NAMES
 from app.agent.intent import TaskName
+from app.agent.pending import says_yes
+from app.agent.policy_questions import (
+    ASK_BIRTH_YEAR_TEXT,
+    BIRTH_DATE,
+    QUESTIONS,
+    ask_questions,
+    describe_undecided,
+    says_only_age,
+)
 from app.core.exceptions import JipgeError
 
 # 지역추천 조건을 물을 때 쓰는 이름
@@ -33,6 +42,9 @@ ANSWER_EXAMPLES = {
 RANGE_TEXTS = {"conditions.commute.maxMinutes": "최대 통근 시간은 10분에서 120분 사이여야 해요."}
 # 조건 값이 범위를 벗어난 오류. 뒤의 것은 가정한 값이 잘못됐을 때 정책 Tool이 준다
 INVALID_VALUE_CODES = ("INVALID_CONDITION", "POLICY_INVALID_OVERRIDE_VALUE")
+SAY_REQUEST_TEXT = (
+    "무엇을 도와드릴지 말씀해 주세요. 예: '지원정책 자격 확인해줘', '지역 추천해줘', '공고 찾아줘'"
+)
 RETRY_REGION = "넣어서 '지역 추천해줘'라고 다시 말씀해 주세요."
 
 # (Tool 이름, 결과 상태)별 문장. 수치는 적지 않는다. 완화 제안만 Tool 결과 그대로 적는다(NFR-014)
@@ -45,20 +57,21 @@ RESULT_TEXTS = {
         "policy_judge_eligibility",
         "OK",
     ): "지원정책 자격을 확인했어요. 카드에서 조건별 결과를 확인해 보세요.",
-    (
-        "policy_judge_eligibility",
-        "NEED_MORE_INFO",
-    ): "자격을 모두 판정하려면 조건이 더 필요해요. 카드에서 지금까지의 결과를 확인해 보세요.",
 }
 
 
 def describe_result(
-    tool_name: str, result: dict[str, Any], tool_input: dict[str, Any] | None = None
+    tool_name: str,
+    result: dict[str, Any],
+    tool_input: dict[str, Any] | None = None,
+    birth_year: int | None = None,
 ) -> str:
-    """Tool을 부른 결과에 맞는 문장을 고른다. tool_input은 공고 찾기에서만 쓴다."""
+    """Tool을 부른 결과에 맞는 문장을 고른다. tool_input은 공고 찾기, birth_year는 정책에서 쓴다."""
     status = result["status"]
     if tool_name == "policy_search_notices":
         answer = _describe_notices(result["data"]["notices"], (tool_input or {})["district_codes"])
+    elif (tool_name, status) == ("policy_judge_eligibility", "NEED_MORE_INFO"):
+        answer = describe_undecided(result, birth_year)
     elif (tool_name, status) == ("housing_recommend_regions", "NO_RESULT"):
         # 카드는 답변의 제안을 참고하라고만 적는다. 제안은 답변에 있어야 보인다
         suggestions = describe_relax(result["data"]["relax_suggestions"])
@@ -135,6 +148,27 @@ def ask_missing(missing_fields: list[dict[str, Any]], *, in_chat: bool = True) -
         return text
     example = ", ".join(ANSWER_EXAMPLES[field["path"]] for field in missing_fields)
     return f"{text}\n이 조건만 답해 주셔도 돼요. 예: '{example}'"
+
+
+def ask_again(pending: dict[str, Any] | None, text: str, state: dict[str, Any]) -> str | None:
+    """물은 조건의 답을 읽지 못했을 때의 글. 나이나 "응"처럼 다시 물어야 하는 말이 아니면 None.
+
+    LLM에 맡기면 "계속 진행해 드릴까요?"라고 되물어 "응"과 같은 질문만 되풀이했다.
+    """
+    paths = pending["paths"] if pending else []
+    if BIRTH_DATE in paths and says_only_age(text):
+        return ASK_BIRTH_YEAR_TEXT
+    if not says_yes(text):
+        return None
+    asked = [path for path in QUESTIONS if path in paths]
+    if asked:
+        person = (state.get("conditions") or {}).get("person") or {}
+        return ask_questions(asked, person.get("birthYear"))
+    if "conditions.housing.rentTypes" in paths:
+        # 거래 유형을 물을 때 함께 넣어 둔 월세 상한은 물은 조건이 아니다(pending.py)
+        paths = [path for path in paths if path != "conditions.budget.monthlyRentMaxKrw"]
+    fields = [{"path": path} for path in paths if path in HOUSING_NAMES]
+    return ask_missing(fields) if fields else SAY_REQUEST_TEXT
 
 
 def rejected_paths(error: JipgeError) -> list[str]:

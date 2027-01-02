@@ -17,6 +17,7 @@ from langchain_core.runnables import Runnable
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agent.history import make_history, user_words
 from app.agent.intent_llm import INTENT_MODEL, IntentLLMSettings
 from app.agent.llm_call import call_model
 from app.agent.llm_limit import take_llm_call
@@ -75,8 +76,14 @@ class GeneralAnswer(BaseModel):
     answer: str = Field(description="사용자에게 보일 답")
 
 
-# 질문 → 종류와 답
-GeneralLLM = Callable[[str], Awaitable[GeneralAnswer]]
+# (질문, 최근 대화) → 종류와 답
+GeneralLLM = Callable[[str, list[dict[str, Any]] | None], Awaitable[GeneralAnswer]]
+
+
+def make_general_input(question: str, recent_messages: list[dict[str, Any]] | None) -> str:
+    """LLM에 보낼 글. 첫 질문이면 지난 대화 없이 질문만 보낸다."""
+    history = make_history(recent_messages)
+    return f"[지난 대화]\n{history}\n\n[이번 말]\n{question}" if history else question
 
 
 def check_general(result: GeneralAnswer, question: str) -> None:
@@ -114,17 +121,25 @@ def make_general_llm(
     timeout_seconds: float,
     before_call: Callable[[], Awaitable[None]] | None = None,
 ) -> GeneralLLM:
-    async def call(question: str) -> GeneralAnswer:
+    async def call(
+        question: str, recent_messages: list[dict[str, Any]] | None = None
+    ) -> GeneralAnswer:
+        # 집게가 말한 숫자는 넣지 않는다. 지난 판정이나 추천의 수치를 다시 말하지 않게 한다
+        said = f"{user_words(recent_messages)}\n{question}"
+
         def check(result: GeneralAnswer) -> None:
             try:
-                check_general(result, question)
+                check_general(result, said)
             except ValueError as error:
                 logger.warning("일반 답변을 쓰지 않음: %s", error)
                 raise
 
         return await call_model(
             model,
-            [("system", GENERAL_PROMPT), ("human", question)],
+            [
+                ("system", GENERAL_PROMPT),
+                ("human", make_general_input(question, recent_messages)),
+            ],
             GeneralAnswer,
             model_name=GENERAL_MODEL,
             operation="answer_general",

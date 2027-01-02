@@ -18,6 +18,9 @@ SUPPOSABLE_PATHS = (
     SlotPath.LEASE_SIGUNGUCODE,
     SlotPath.LEASE_DEPOSITKRW,
     SlotPath.LEASE_MONTHLYRENTKRW,
+    SlotPath.LEASE_TENURETYPE,
+    SlotPath.PERSON_LIVESWITHPARENTS,
+    SlotPath.HOUSEHOLD_SIZE,
 )
 ASK_SUPPOSED_TEXT = (
     "어떤 조건이 어떻게 바뀌는지 알려 주시면 지원 결과가 달라지는지 확인해 볼게요.\n"
