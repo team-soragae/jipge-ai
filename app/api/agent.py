@@ -91,6 +91,7 @@ from app.agent.result_text import (
     rejected_paths,
 )
 from app.agent.service_area import OUTSIDE_TEXT, SEOUL_ONLY_TEXT, asks_outside_seoul
+from app.agent.spoken_district import fill_notice_districts
 from app.agent.start_conditions import StartConditions
 from app.agent.tool_runner import (
     ToolRun,
@@ -249,7 +250,8 @@ async def _answer_message(
         # 조건을 저장하기 전에 정한다. 작업이 없으면 조건도 저장하지 않는다
         intent = trace.final_intent = continue_region(intent)
     pending = saved_state.get("pendingQuestion")
-    intent = trace.final_intent = order_tasks(treat_as_what_if(resume_task(intent, pending, text)))
+    intent = order_tasks(treat_as_what_if(resume_task(intent, pending, text)))
+    intent = trace.final_intent = fill_notice_districts(text, intent)
     if is_offer(pending):
         if intent.task is None and says_no(text):
             return DECLINED_TEXT, {**saved_state, "pendingQuestion": None}
