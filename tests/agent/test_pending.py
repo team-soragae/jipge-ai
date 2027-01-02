@@ -6,7 +6,7 @@
 import pytest
 
 from app.agent.intent import Intent, Period, Scope, SlotItem, SlotPath, TaskName, Unit
-from app.agent.pending import make_pending, resume_task
+from app.agent.pending import make_offer, make_pending, resume_task, says_no, says_yes
 
 REGION, POLICY = TaskName.RECOMMEND_REGIONS, TaskName.JUDGE_ELIGIBILITY
 COMMUTE, DEPOSIT = "conditions.commute.maxMinutes", "conditions.budget.depositMaxKrw"
@@ -50,10 +50,39 @@ def test_resume_task(
     task: TaskName | None, slots: list[SlotItem], asked: list[str], expected: TaskName | None
 ) -> None:
     intent = Intent(task=task, slots=slots)
-    resumed = resume_task(intent, make_pending(REGION, asked))
+    resumed = resume_task(intent, make_pending(REGION, asked), "30분")
     assert resumed == Intent(task=expected, slots=slots)
 
 
 def test_resume_task_without_pending() -> None:
     intent = Intent(task=None, slots=[commute()])
-    assert resume_task(intent, None) == intent
+    assert resume_task(intent, None, "응") == intent
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["응", "네!", "넵", "ㅇㅇ", "네 찾아줘", "응, 알려줘", "찾아주세요", "좋아요", "네 부탁드려요"],
+)
+def test_yes_runs_offered_task(text: str) -> None:
+    assert says_yes(text) and not says_no(text)
+    resumed = resume_task(Intent(task=None, slots=[]), make_offer(POLICY), text)
+    assert resumed.task == POLICY
+
+
+@pytest.mark.parametrize(
+    "text", ["", "?", "응 근데 월세는 얼마야?", "네이버", "어디", "아니요", "예산"]
+)
+def test_other_words_are_not_yes(text: str) -> None:
+    assert not says_yes(text)
+    assert resume_task(Intent(task=None, slots=[]), make_offer(POLICY), text).task is None
+
+
+@pytest.mark.parametrize("text", ["아니", "아니요.", "아뇨", "괜찮아요", "됐어"])
+def test_no(text: str) -> None:
+    assert says_no(text) and not says_yes(text)
+
+
+def test_yes_does_not_answer_missing_condition() -> None:
+    """조건을 물었는데 "응"이라고만 하면 작업을 이어 가지 않는다."""
+    intent = Intent(task=None, slots=[])
+    assert resume_task(intent, make_pending(REGION, [COMMUTE]), "응").task is None

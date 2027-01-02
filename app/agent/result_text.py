@@ -9,6 +9,7 @@ from typing import Any
 
 from app.agent.cards import FIELD_LABELS, describe_relax
 from app.agent.condition_text import SIGUNGU_NAMES
+from app.agent.intent import TaskName
 from app.core.exceptions import JipgeError
 
 # 지역추천 조건을 물을 때 쓰는 이름
@@ -70,20 +71,41 @@ def describe_result(
     return answer
 
 
+def has_asked_notices(notices: list[dict[str, Any]], asked_codes: list[str]) -> bool:
+    """물어본 지역의 공고가 있는지 본다. 구를 말했으면 그 구의 공고가 있어야 한다.
+
+    Tool은 구를 말해도 서울 전체 공고를 함께 준다. 그것만 보여 주면 그 구의 공고처럼 보인다.
+    """
+    if not asked_codes:
+        return bool(notices)
+    return any(notice["sigungu_code"] in asked_codes for notice in notices)
+
+
+def offer_after_notices(result: dict[str, Any], asked_codes: list[str]) -> TaskName | None:
+    """공고가 없을 때 답변에서 제안한 작업. _describe_notices의 질문과 짝이 맞아야 한다."""
+    if has_asked_notices(result["data"]["notices"], asked_codes):
+        return None
+    return TaskName.FIND_NOTICES if asked_codes else TaskName.JUDGE_ELIGIBILITY
+
+
 def _describe_notices(notices: list[dict[str, Any]], asked_codes: list[str]) -> str:
     """공고 목록에 맞는 문장. 이전 공고를 지금 모집 중인 것처럼 말하지 않는다(D-31).
 
     Tool이 서울 전체 공고를 함께 줄 수 있어, 말한 구의 공고가 있는지 여기서 확인한다.
-    찾은 공고가 하나도 없으면 카드도 없으므로 카드를 보라고 하지 않는다.
+    그 구의 공고가 하나도 없으면 카드도 없으므로 카드를 보라고 하지 않는다.
     """
-    if not notices and asked_codes:
+    found_any = has_asked_notices(notices, asked_codes)
+    if not found_any and asked_codes:
         names = "·".join(SIGUNGU_NAMES[code] for code in asked_codes)
         return (
-            f"지금 {names}만 따로 모집하는 공고는 없어요. 서울 전체에서 신청할 수 있는 공고는 "
-            "'서울 전체 공고 찾아줘'라고 말씀해 주세요."
+            f"지금 {names}만 따로 모집하는 공고는 없어요. "
+            "서울 전체에서 신청할 수 있는 공고를 찾아드릴까요?"
         )
-    if not notices:
-        return "공고를 찾지 못했어요."
+    if not found_any:
+        return (
+            "지금 서울에서 모집 중인 공고를 찾지 못했어요. "
+            "대신 받을 수 있는 지원정책을 확인해 드릴까요?"
+        )
     current = [notice for notice in notices if not notice["is_previous"]]
     if not current:
         return (

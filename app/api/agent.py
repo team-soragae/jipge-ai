@@ -65,7 +65,14 @@ from app.agent.notice_text import (
     points_to_notice,
     shown_titles,
 )
-from app.agent.pending import make_pending, resume_task
+from app.agent.pending import (
+    DECLINED_TEXT,
+    is_offer,
+    make_offer,
+    make_pending,
+    resume_task,
+    says_no,
+)
 from app.agent.report_llm import get_report_llm
 from app.agent.report_text import (
     NO_REPORT_TEXT,
@@ -79,8 +86,11 @@ from app.agent.result_text import (
     ask_missing,
     describe_result,
     explain_error,
+    has_asked_notices,
+    offer_after_notices,
     rejected_paths,
 )
+from app.agent.service_area import OUTSIDE_TEXT, SEOUL_ONLY_TEXT, asks_outside_seoul
 from app.agent.start_conditions import StartConditions
 from app.agent.tool_runner import (
     ToolRun,
@@ -240,14 +250,24 @@ async def _answer_message(
         # 조건을 저장하기 전에 정한다. 작업이 없으면 조건도 저장하지 않는다
         intent = trace.final_intent = continue_region(intent)
     pending = saved_state.get("pendingQuestion")
-    intent = trace.final_intent = order_tasks(treat_as_what_if(resume_task(intent, pending)))
-    if pending and intent.task not in (None, pending["task"]):
+    intent = trace.final_intent = order_tasks(treat_as_what_if(resume_task(intent, pending, text)))
+    if is_offer(pending):
+        if intent.task is None and says_no(text):
+            return DECLINED_TEXT, {**saved_state, "pendingQuestion": None}
+        pending = None  # 제안은 바로 다음 답만 받는다. 한참 뒤의 "응"에 실행하지 않는다
+    elif pending and intent.task not in (None, pending["task"]):
         pending = None  # 다른 작업을 말했다. 앞 질문의 답을 더 기다리지 않는다
     # 이번에 말한 조건을 먼저 합친다. Tool 결과와 저장하는 조건이 같아야 한다
     state = update_state(saved_state, text, intent)
     supposed = find_supposed(intent) if intent.task == TaskName.SIMULATE_ELIGIBILITY else {}
     handler = None if intent.task is None else TASK_HANDLERS.get(intent.task)
-    if intent.task == TaskName.SEARCH_NOTICE_TEXT:
+    outside = with_seoul = False
+    if intent.task == TaskName.FIND_NOTICES:
+        outside, with_seoul = asks_outside_seoul(text, intent)
+    if outside and not with_seoul:
+        answer = OUTSIDE_TEXT
+        pending = make_offer(TaskName.FIND_NOTICES)
+    elif intent.task == TaskName.SEARCH_NOTICE_TEXT:
         answer = await _answer_notice_text(turn, text, intent, trace)
     elif intent.task == TaskName.SIMULATE_ELIGIBILITY and not supposed:
         answer = ASK_SUPPOSED_TEXT
@@ -282,6 +302,11 @@ async def _answer_message(
             if component and repeats_notice_card(turn.get("recentMessages"), component):
                 answer = SAME_NOTICES_TEXT
             pending = None
+            if intent.task == TaskName.FIND_NOTICES:
+                offered = offer_after_notices(run.result, run.saved_input["district_codes"])
+                pending = make_offer(offered) if offered else None
+            if outside:
+                answer = f"{SEOUL_ONLY_TEXT} {answer}"
         elif run:
             # Tool을 부르지 않았으니 카드도 저장할 결과도 없다(공통 계약 7.4절)
             missing = run.result["missing_fields"]
@@ -289,7 +314,10 @@ async def _answer_message(
             pending = make_pending(intent.task, [field["path"] for field in missing])
         if wants_region_notices(intent):
             regions = run.result["data"]["regions"] if run and component else None
-            notices = await _find_region_notices(key, intent, regions, components, results, trace)
+            notices, offered = await _find_region_notices(
+                key, intent, regions, components, results, trace
+            )
+            pending = make_offer(offered) if offered else pending
             answer = f"{answer}\n\n{notices}"
     not_done = explain_not_done(intent)
     if not_done:
@@ -314,7 +342,8 @@ async def _run_card_tool(
 ) -> tuple[ToolRun, dict[str, Any] | None]:
     """Tool을 실행해 카드를 보내고 (실행 결과, 카드)를 돌려준다.
 
-    조건이 부족하거나 찾은 공고가 없으면 카드는 None이다. 카드가 없으면 결과도 저장하지 않는다.
+    조건이 부족하거나 물어본 지역의 공고가 없으면 카드는 None이다.
+    카드가 없으면 결과도 저장하지 않는다.
     """
     tool_name, build_card = TASK_HANDLERS[task]
     trace.start_tool(tool_name)
@@ -322,7 +351,9 @@ async def _run_card_tool(
     if not run.called:
         trace.finish_tool(run, None)
         return run, None
-    if task == TaskName.FIND_NOTICES and not run.result["data"]["notices"]:
+    if task == TaskName.FIND_NOTICES and not has_asked_notices(
+        run.result["data"]["notices"], run.saved_input["district_codes"]
+    ):
         trace.finish_tool(run, None)
         return run, None
     card = build_card(run.result)
@@ -349,15 +380,15 @@ async def _find_region_notices(
     components: list[dict[str, Any]],
     results: list[dict[str, Any]],
     trace: TurnTrace,
-) -> str:
-    """추천한 동네의 구에서 공고를 찾아 카드를 보내고 안내 문장을 돌려준다(REQ-028).
+) -> tuple[str, TaskName | None]:
+    """추천한 동네의 구에서 공고를 찾아 카드를 보내고 (안내 문장, 제안한 작업)을 돌려준다(REQ-028).
 
     regions가 None이면 추천을 실행하지 못한 것이다. 추천이 없으면 서울 전체로 넓혀 찾지 않는다.
     """
     if regions is None:
-        return WAIT_REGION_TEXT
+        return WAIT_REGION_TEXT, None
     if not regions:
-        return NO_REGION_TEXT
+        return NO_REGION_TEXT, None
     codes = choose_districts(intent, regions)
     # 이 공고 검색에만 쓴다. 추천한 구를 사용자가 말한 희망 지역으로 저장하지 않는다
     conditions = {"region": {"sigunguCodes": codes}}
@@ -369,9 +400,11 @@ async def _find_region_notices(
     except Exception as error:
         trace.fail_tool(error)
         logger.warning("추천 뒤 공고 찾기 실패: %s", type(error).__name__)
-        return NOTICES_FAILED_TEXT
+        return NOTICES_FAILED_TEXT, None
     found = describe_result("policy_search_notices", run.result, run.saved_input)
-    return f"{describe_districts(codes)} {found}"
+    offered = offer_after_notices(run.result, codes)
+    # 공고가 없으면 안내 문장에 구 이름이 이미 있다
+    return (found if offered else f"{describe_districts(codes)} {found}"), offered
 
 
 async def _start_risk_analysis(

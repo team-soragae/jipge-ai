@@ -1,12 +1,43 @@
-"""부족한 조건을 물어본 뒤, 답을 받으면 하던 작업을 이어 간다. (Part: 에이전트 / 담당: 소민)
+"""되물은 뒤, 답을 받으면 작업을 이어 간다. (Part: 에이전트 / 담당: 소민)
 
 의도 분석은 이번 문장만 본다. 그래서 "30분"이라고만 답하면 작업을 못 정한다.
 물어볼 때 작업과 조건 경로를 state.pendingQuestion에 남기고, 다음 턴에서 꺼내 쓴다.
+"찾아드릴까요?"처럼 제안한 것은 조건 경로를 비워 둔다. 바로 다음 답이 "응"이면 그 작업을 한다.
 """
 
+import re
 from typing import Any
 
 from app.agent.intent import Intent, Scope, TaskName, collect_slots
+
+# 문장 전체가 승낙이나 거절일 때만 맞다. "응 근데 월세는?"은 아니다. 띄어쓰기와 문장부호는 빼고 본다
+YES = re.compile(
+    r"(?:응+|웅|어|네+|넵|넹|예|ㅇㅇ?|그래요?|좋아요?|부탁해요?|부탁드려요)?"
+    r"(?:(?:찾아|알려|보여|확인해|해)(?:줘요?|주세요|봐줘요?|봐주세요)|부탁해요?|부탁드려요|좋아요?)?"
+)
+NO = re.compile(
+    r"아니야?|아니요|아뇨|아니오|ㄴㄴ?|싫어요?|괜찮아요?|됐어요?|필요없어요?|안해도돼요?"
+)
+NOT_LETTER = re.compile(r"[^가-힣ㄱ-ㅎ]")
+DECLINED_TEXT = "알겠어요. 필요하면 언제든 말씀해 주세요."
+
+
+def make_offer(task: TaskName) -> dict[str, Any]:
+    """ "찾아드릴까요?"라고 제안한 작업을 state.pendingQuestion에 넣을 값으로 만든다."""
+    return {"task": task.value, "paths": []}
+
+
+def is_offer(pending: dict[str, Any] | None) -> bool:
+    return pending is not None and not pending["paths"]
+
+
+def says_yes(text: str) -> bool:
+    answer = NOT_LETTER.sub("", text)
+    return bool(answer) and YES.fullmatch(answer) is not None
+
+
+def says_no(text: str) -> bool:
+    return NO.fullmatch(NOT_LETTER.sub("", text)) is not None
 
 
 def make_pending(task: TaskName, missing_paths: list[str]) -> dict[str, Any]:
@@ -18,10 +49,14 @@ def make_pending(task: TaskName, missing_paths: list[str]) -> dict[str, Any]:
     return {"task": task.value, "paths": missing_paths}
 
 
-def resume_task(intent: Intent, pending: dict[str, Any] | None) -> Intent:
-    """작업을 못 정했지만 물어본 조건에 답했으면, 물어본 작업으로 바꾼다."""
+def resume_task(intent: Intent, pending: dict[str, Any] | None, text: str) -> Intent:
+    """작업을 못 정했지만 물어본 조건에 답했거나 제안을 승낙했으면, 그 작업으로 바꾼다."""
     # 이어 갈 필요가 없는 두 경우는 intent를 그대로 돌려준다
     if pending is None or intent.task is not None:
+        return intent
+    if is_offer(pending):
+        if says_yes(text):
+            return intent.model_copy(update={"task": TaskName(pending["task"])})
         return intent
     # 이번 문장의 실제 조건을 모은다 (가정은 빼고)
     answered = collect_slots(intent.slots, Scope.CONDITIONS)
