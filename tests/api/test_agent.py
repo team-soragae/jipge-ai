@@ -12,6 +12,7 @@ from httpx import Response
 
 from app.agent import tool_runner
 from app.agent.follow_up import SAME_NOTICES_TEXT
+from app.agent.general_llm import GeneralAnswer, GeneralKind, GeneralLLM
 from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPath, TaskName, Unit
 from app.agent.llm_limit import LLMCallLimitError
 from app.agent.report_llm import LawNote, ReportAnswer
@@ -128,6 +129,7 @@ def run_turn_calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     # .env에 키가 있어도 테스트에서 실제 Gemini를 부르지 않는다
     monkeypatch.setattr(agent, "get_intent_llm", lambda: None)
     monkeypatch.setattr(agent, "get_report_llm", lambda: None)
+    monkeypatch.setattr(agent, "get_general_llm", lambda: None)
     return calls
 
 
@@ -1333,3 +1335,52 @@ async def test_llm_failure_uses_fixed_answer(run_turn_calls, report_llm, error) 
     await run_message(REPORT_TURN, "근저당 괜찮아?")
     assert REPORT_DATA["summary"] in run_turn_calls["answer"][0]
     assert run_turn_calls["events"][-1][0] == "done"
+
+
+# 맡을 작업이 없는 말은 LLM이 맥락에 맞게 답한다 (Refs #31)
+def general_llm(calls: list[str], error: Exception | None = None) -> GeneralLLM:
+    async def llm(question: str) -> GeneralAnswer:
+        calls.append(question)
+        if error:
+            raise error
+        return GeneralAnswer(kind=GeneralKind.OUT_OF_SCOPE, answer="저녁 메뉴는 고르기 어려워요.")
+
+    return llm
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (None, "저녁 메뉴는 고르기 어려워요."),
+        (ValueError("UNKNOWN_NUMBER"), UNSUPPORTED_TEXT),
+        (LLMCallLimitError(), UNSUPPORTED_TEXT),
+    ],
+    ids=["성공", "검사-탈락", "하루-상한"],
+)
+async def test_no_task_is_answered_by_general_llm(
+    run_turn_calls, monkeypatch, error: Exception | None, expected: str
+) -> None:
+    """성공하면 LLM의 답을, 실패하면 고정 안내를 보낸다. 상세한 금액은 LLM에 보내지 않는다."""
+    questions: list[str] = []
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm_returning(None))
+    monkeypatch.setattr(agent, "get_general_llm", lambda: general_llm(questions, error))
+
+    await run_message({**TURN, "state": READY_STATE}, "월급 300만원인데 저녁 뭐 먹지?")
+
+    assert run_turn_calls["answer"] == [expected]
+    assert run_turn_calls["state"] == [READY_STATE]
+    assert run_turn_calls["fail"] == []
+    assert len(questions) == 1 and "300" not in questions[0]
+
+
+@pytest.mark.anyio
+async def test_general_llm_is_skipped_when_intent_llm_failed(run_turn_calls, monkeypatch) -> None:
+    questions: list[str] = []
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: broken_llm)
+    monkeypatch.setattr(agent, "get_general_llm", lambda: general_llm(questions))
+
+    await run_message({**TURN, "state": READY_STATE}, "오늘 날씨 어때?")
+
+    assert run_turn_calls["answer"] == [UNSUPPORTED_TEXT]
+    assert questions == []

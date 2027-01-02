@@ -39,6 +39,7 @@ from app.agent.follow_up import (
     last_card,
     repeats_notice_card,
 )
+from app.agent.general_llm import compose_general, get_general_llm
 from app.agent.intent import Intent, TaskName, extract_intent
 from app.agent.intent_llm import get_intent_llm, require_intent_key_in_prod
 from app.agent.llm_limit import LLMCallBlockedError
@@ -233,7 +234,7 @@ async def _answer_message(
     elif intent.task == TaskName.ASK_RISK_REPORT:
         answer = await _answer_risk_report(turn, text, trace)
     elif handler is None:
-        answer = UNSUPPORTED_TEXT
+        answer = await _answer_general(text, trace)
     else:
         tool_name, build_card = handler
         run = None
@@ -301,6 +302,24 @@ async def _start_risk_analysis(
     await publish_event(key, "card", component)
     components.append(component)
     return RISK_INPUT_TEXT
+
+
+async def _answer_general(text: str, trace: TurnTrace) -> str:
+    """맡을 작업이 없는 말에 답한다. 일반 주거 질문은 설명하고, 나머지는 맥락에 맞게 안내한다.
+
+    LLM을 쓸 수 없으면 고정 안내 문장을 쓴다(REQ-018).
+    """
+    llm = get_general_llm()
+    question = hide_private(text)
+    # 의도 분류부터 LLM이 실패했으면 다시 부르지 않는다. 또 실패하면 그만큼 더 기다린다
+    if llm is None or not question or trace.llm_log.fallback_reason:
+        return UNSUPPORTED_TEXT
+    try:
+        return compose_general(await llm(question))
+    # 하루 상한, 시간 초과, 검사 실패 모두 고정 안내로 대신할 수 있어 넓게 잡는다
+    except Exception as error:
+        logger.warning("일반 답변 LLM 실패, 고정 안내 사용: %s", type(error).__name__)
+        return UNSUPPORTED_TEXT
 
 
 async def _answer_risk_report(turn: dict[str, Any], text: str, trace: TurnTrace) -> str:
