@@ -18,8 +18,10 @@ from app.agent.intent import Intent, IntentLLM, Period, Scope, SlotItem, SlotPat
 from app.agent.llm_limit import LLMCallLimitError
 from app.agent.notice_llm import NoticeAnswer
 from app.agent.notice_text import NO_PASSAGE_TEXT, NO_SUMMARY_TEXT
+from app.agent.pending import DECLINED_TEXT
 from app.agent.report_llm import LawNote, ReportAnswer
 from app.agent.report_text import NO_LAW_TEXT, NO_REPORT_TEXT
+from app.agent.service_area import OUTSIDE_TEXT, SEOUL_ONLY_TEXT
 from app.agent.what_if import ASK_SUPPOSED_TEXT
 from app.api import agent
 from app.api.agent import (
@@ -1034,12 +1036,14 @@ async def test_find_notices_uses_only_district_in_message(
     await run_message({**TURN, "state": state}, "공고 찾아줘")
 
     assert [tool_input["district_codes"] for tool_input in tool_inputs] == [codes]
-    assert run_turn_calls["state"] == [state]
     # 찾은 공고가 없으면 카드도 저장할 결과도 없다. 조건을 더 묻지도 않는다
     assert run_turn_calls["results"] == [[]]
     assert {event for event, _ in run_turn_calls["events"]} == {"token", "done"}
     [answer] = run_turn_calls["answer"]
     assert ("강서구만 따로 모집하는 공고는 없어요" in answer) == bool(codes)
+    [saved_state] = run_turn_calls["state"]
+    offered = TaskName.FIND_NOTICES if codes else TaskName.JUDGE_ELIGIBILITY
+    assert saved_state == {**state, "pendingQuestion": {"task": offered, "paths": []}}
     assert run_turn_calls["events"][-1][0] == "done"
 
 
@@ -1547,6 +1551,8 @@ async def test_no_notice_card_when_district_has_none(run_turn_calls, linked) -> 
     [results] = run_turn_calls["results"]
     assert [item["tool"] for item in results] == ["recommend_regions"]
     assert "동대문구만 따로 모집하는 공고는 없어요" in run_turn_calls["answer"][0]
+    assert "공고도 찾아봤어요" not in run_turn_calls["answer"][0]  # 구 이름을 두 번 말하지 않는다
+    assert run_turn_calls["state"][0]["pendingQuestion"] == {"task": "FIND_NOTICES", "paths": []}
 
 
 @pytest.mark.anyio
@@ -1635,3 +1641,122 @@ async def test_general_llm_is_skipped_when_intent_llm_failed(run_turn_calls, mon
 
     assert run_turn_calls["answer"] == [UNSUPPORTED_TEXT]
     assert questions == []
+
+
+# ---------------------------------------------------------------------------
+# 공고가 없을 때 다음 할 일을 제안하고 "응"으로 이어 가기 (Refs #29, D-10)
+# ---------------------------------------------------------------------------
+@pytest.fixture
+def talk(run_turn_calls, linked, monkeypatch):
+    """문장마다 LLM이 뽑을 (작업, 구)를 정해 한 턴씩 잇는다. 목록에 없는 말은 작업이 없다."""
+    linked["notices"] = []
+    meanings = {
+        "강서구 공고 찾아줘": (TaskName.FIND_NOTICES, "강서구"),
+        "공고 찾아줘": (TaskName.FIND_NOTICES, None),
+        "부산 공고 찾아줘": (TaskName.FIND_NOTICES, None),
+        "수원시랑 강서구 공고 찾아줘": (TaskName.FIND_NOTICES, "강서구"),
+    }
+
+    async def llm(text: str) -> Intent:
+        task, district = meanings.get(text, (None, None))
+        slots = [say(SlotPath.REGION_SIGUNGUCODES, district)] if district else []
+        if "수원시" in text:
+            slots.append(say(SlotPath.REGION_SIGUNGUCODES, "수원시"))
+        return Intent(task=task, slots=slots)
+
+    monkeypatch.setattr(agent, "get_intent_llm", lambda: llm)
+
+    async def send(*texts: str) -> list[str]:
+        state: dict[str, Any] = {}
+        for text in texts:
+            await run_message({**TURN, "state": state}, text)
+            state = run_turn_calls["state"][-1]
+        return run_turn_calls["answer"]
+
+    return send
+
+
+def searched(linked: dict[str, Any]) -> list[list[str]]:
+    return [item["district_codes"] for item in linked["notice_inputs"]]
+
+
+@pytest.mark.anyio
+async def test_yes_searches_all_seoul(run_turn_calls, linked, talk) -> None:
+    await talk("강서구 공고 찾아줘", "응")
+    assert searched(linked) == [["11500"], []]
+
+
+@pytest.mark.anyio
+async def test_no_ends_offer(run_turn_calls, linked, talk) -> None:
+    answers = await talk("강서구 공고 찾아줘", "아니요", "응")
+    assert answers[1] == DECLINED_TEXT
+    assert searched(linked) == [["11500"]]  # 거절한 뒤의 "응"에는 찾지 않는다
+    assert run_turn_calls["state"][1]["pendingQuestion"] is None
+
+
+@pytest.mark.anyio
+async def test_offer_lasts_one_turn(linked, talk) -> None:
+    await talk("강서구 공고 찾아줘", "음 글쎄", "응")
+    assert searched(linked) == [["11500"]]
+
+
+@pytest.mark.anyio
+async def test_yes_after_no_notice_in_seoul_checks_policies(
+    run_turn_calls, linked, talk, monkeypatch
+) -> None:
+    fake = tool_runner.get_tool
+    monkeypatch.setattr(
+        tool_runner,
+        "get_tool",
+        lambda name: get_tool(name) if name == "policy_judge_eligibility" else fake(name),
+    )
+    await talk("공고 찾아줘", "응")
+    assert card_types(run_turn_calls) == [POLICY_CARD]
+
+
+@pytest.mark.anyio
+async def test_outside_seoul_is_not_answered_with_seoul_notices(
+    run_turn_calls, linked, talk
+) -> None:
+    linked["notices"] = [DISTRICT_NOTICE]
+    answers = await talk("부산 공고 찾아줘")
+    assert answers == [OUTSIDE_TEXT]
+    assert searched(linked) == []
+    assert card_types(run_turn_calls) == []
+    await talk("부산 공고 찾아줘", "네")
+    assert searched(linked) == [[]]
+
+
+@pytest.mark.anyio
+async def test_outside_and_seoul_district_searches_only_seoul(linked, talk) -> None:
+    [answer] = await talk("수원시랑 강서구 공고 찾아줘")
+    assert answer.startswith(SEOUL_ONLY_TEXT)
+    assert searched(linked) == [["11500"]]
+
+
+@pytest.mark.anyio
+async def test_citywide_notices_are_not_shown_as_district_notices(
+    run_turn_calls, linked, talk
+) -> None:
+    """Tool이 서울 전체 공고만 주면 카드도 결과도 없이 제안만 한다. "응"이라고 하면 보여 준다."""
+    linked["notices"] = [{**DISTRICT_NOTICE, "district": None, "sigungu_code": None}]
+
+    answers = await talk("강서구 공고 찾아줘")
+    assert answers[0].endswith("서울 전체에서 신청할 수 있는 공고를 찾아드릴까요?")
+    assert card_types(run_turn_calls) == []
+    assert run_turn_calls["results"] == [[]]
+
+    await talk("강서구 공고 찾아줘", "응")
+    assert card_types(run_turn_calls) == ["NoticeListCard"]
+
+
+@pytest.mark.anyio
+async def test_recommended_district_without_notices_shows_no_notice_card(
+    run_turn_calls, linked
+) -> None:
+    linked["notices"] = [{**DISTRICT_NOTICE, "district": None, "sigungu_code": None}]
+
+    await run_message({**TURN, "state": READY_STATE}, "동네 추천하고 공고도 찾아줘")
+
+    assert card_types(run_turn_calls) == [REGION_CARD]
+    assert "찾아드릴까요?" in run_turn_calls["answer"][0]
